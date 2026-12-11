@@ -113,3 +113,70 @@ fn test_bench() {
     println!("{result:?}");
     assert_eq!(result.matches[0].haystack, "Vladimir Putin");
 }
+
+/// The blocked scorer must return exactly what the reference scan does — the same documents with
+/// the same confidences in the same order — including among tied scores (word-permuted names have
+/// identical n-gram vectors) and across block boundaries.
+#[test]
+fn blocked_scorer_matches_scan() {
+    let syllables = [
+        "an", "iv", "pe", "tro", "ov", "ser", "gei", "al", "ex", "san", "dr", "mi", "kha", "il",
+        "ova", "na", "ta", "li", "ya", "ko", "va", "le", "ni", "ra", "mo",
+    ];
+    // Small deterministic LCG, so the corpus is the same on every run.
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    let word = |next: &mut dyn FnMut(usize) -> usize| -> String {
+        (0..2 + next(3))
+            .map(|_| syllables[next(syllables.len())])
+            .collect()
+    };
+    let mut corpus: Vec<String> = Vec::new();
+    while corpus.len() < super::SCAN_MAX_DOCS + 3 * super::BLOCK as usize + 1234 {
+        let words: Vec<String> = (0..=next(3)).map(|_| word(&mut next)).collect();
+        corpus.push(words.join(" "));
+        if next(4) == 0 {
+            // A word-permuted alias: the same n-gram vector, so a tied score.
+            let mut permuted = words.clone();
+            permuted.reverse();
+            corpus.push(permuted.join(" "));
+        }
+    }
+    for n in [2, 3] {
+        let matcher = TFIDFMatcher::new(corpus.iter().cloned(), n).unwrap();
+        assert!(matcher.positive_weights);
+        for q in 0..300 {
+            let needle = if q % 3 == 0 {
+                corpus[next(corpus.len())].clone()
+            } else {
+                (0..=next(3))
+                    .map(|_| word(&mut next))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let ngrams = TFIDFMatcher::text_into_ngrams(&needle, n);
+            let tfidf = matcher.fitted.transform([ngrams.as_str()]);
+            let v = tfidf.outer_view(0).unwrap();
+            let q_norm = tfidf.normalize()[0];
+            for top_k in [1, 5, 30, 200] {
+                let key = |m: &MatchEntry| (m.haystack_idx, m.confidence.to_bits());
+                let blocked: Vec<_> = matcher
+                    .top_k_matches(v, q_norm, top_k)
+                    .iter()
+                    .map(key)
+                    .collect();
+                let scan: Vec<_> = matcher
+                    .top_k_matches_scan(v, q_norm, top_k)
+                    .iter()
+                    .map(key)
+                    .collect();
+                assert_eq!(blocked, scan, "{needle:?} n={n} top_k={top_k}");
+            }
+        }
+    }
+}
