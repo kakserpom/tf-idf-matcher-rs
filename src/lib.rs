@@ -88,9 +88,9 @@ impl Normalize for CsMat<f64> {
 pub struct TFIDFMatcher {
     haystack: Vec<String>,
     fitted: Vectorizer,
-    /// Inverted index: `postings[feature]` is the list of `(document index, tf-idf weight)` for
-    /// every document in which that feature (n-gram) occurs.
-    postings: Vec<Vec<(u32, f64)>>,
+    /// Inverted index: for each feature (n-gram), the documents in which it occurs with their
+    /// tf-idf weights.
+    postings: Postings,
     haystack_norm: Vec<f64>,
     n_docs: usize,
     ngram_length: usize,
@@ -108,11 +108,101 @@ struct ScoreScratch {
     touched: Vec<u32>,
 }
 
-/// Documents per block of the blocked scorer: its block-local score array (256 KiB) stays in cache.
-const BLOCK: u32 = 1 << 15;
+/// The inverted index, feature-major and flattened. Within a feature the weights take only a
+/// handful of values (a weight is the n-gram's count in the document times its idf), so each
+/// posting stores its document and the index of its weight in the feature's own value table: 6
+/// bytes instead of 16 for `(u32, f64)`, which is most of the bytes a query reads.
+#[derive(Debug, Clone)]
+struct Postings {
+    /// `docs[offsets[f]..offsets[f + 1]]` (and the same range of `codes`) is feature `f`'s list,
+    /// by ascending document.
+    offsets: Vec<usize>,
+    docs: Vec<u32>,
+    codes: Vec<u16>,
+    /// `values[value_offsets[f]..value_offsets[f + 1]]` are feature `f`'s distinct weights.
+    value_offsets: Vec<usize>,
+    values: Vec<f64>,
+}
+
+/// One feature's postings (see [`Postings`]).
+#[derive(Clone, Copy)]
+struct PostingList<'a> {
+    docs: &'a [u32],
+    codes: &'a [u16],
+    values: &'a [f64],
+}
+
+impl PostingList<'_> {
+    /// `q_weight * weight` for each of the feature's weights — the products the scorers add, so
+    /// a posting's contribution is the same `f64` as with its weight stored inline.
+    fn products(&self, q_weight: f64) -> Vec<f64> {
+        self.values
+            .iter()
+            .map(|&d_weight| q_weight * d_weight)
+            .collect()
+    }
+}
+
+impl Postings {
+    fn new(lists: Vec<Vec<(u32, f64)>>) -> Self {
+        let total = lists.iter().map(Vec::len).sum();
+        let mut postings = Self {
+            offsets: Vec::with_capacity(lists.len() + 1),
+            docs: Vec::with_capacity(total),
+            codes: Vec::with_capacity(total),
+            value_offsets: Vec::with_capacity(lists.len() + 1),
+            values: Vec::new(),
+        };
+        postings.offsets.push(0);
+        postings.value_offsets.push(0);
+        for list in lists {
+            let first_value = postings.values.len();
+            for (doc, weight) in list {
+                // Distinct by bit pattern, so every weight is reproduced exactly.
+                let code = postings.values[first_value..]
+                    .iter()
+                    .position(|v| v.to_bits() == weight.to_bits())
+                    .unwrap_or_else(|| {
+                        postings.values.push(weight);
+                        postings.values.len() - 1 - first_value
+                    });
+                postings.docs.push(doc);
+                postings.codes.push(
+                    u16::try_from(code).expect("an n-gram with over 65,536 distinct weights"),
+                );
+            }
+            postings.offsets.push(postings.docs.len());
+            postings.value_offsets.push(postings.values.len());
+        }
+        postings.values.shrink_to_fit();
+        postings
+    }
+
+    fn get(&self, feature: usize) -> Option<PostingList<'_>> {
+        let (&start, &end) = (self.offsets.get(feature)?, self.offsets.get(feature + 1)?);
+        let (vstart, vend) = (self.value_offsets[feature], self.value_offsets[feature + 1]);
+        Some(PostingList {
+            docs: &self.docs[start..end],
+            codes: &self.codes[start..end],
+            values: &self.values[vstart..vend],
+        })
+    }
+}
+
+/// Documents per block of the blocked scorer: its block-local score array (64 KiB) stays in the L1
+/// data cache (a 256 KiB one, in L2, measured ~1% slower on a 2.2M-document corpus).
+const BLOCK: u32 = 1 << 13;
+
+/// The documents one query feature touched first, ascending, with their similarities — kept as
+/// two arrays so the selection can compare similarities eight at a time.
+#[derive(Default)]
+struct Bucket {
+    docs: Vec<u32>,
+    sims: Vec<f64>,
+}
 
 /// Corpora up to this many documents (a 1 MiB score array) are scored by the plain scan.
-const SCAN_MAX_DOCS: usize = 4 * BLOCK as usize;
+const SCAN_MAX_DOCS: usize = 1 << 17;
 
 /// Per-thread scratch for the blocked scorer (see `TFIDFMatcher::top_k_matches`).
 #[derive(Default)]
@@ -123,8 +213,8 @@ struct BlockScratch {
     first: Vec<u32>,
     /// Block-local documents in first-touch order.
     touched: Vec<u32>,
-    /// Per query feature: the documents it touched first, with their final scores, ascending.
-    buckets: Vec<Vec<(u32, f64)>>,
+    /// Per query feature: the documents it touched first, with their similarities, ascending.
+    buckets: Vec<Bucket>,
     /// Per query feature: the position reached in its posting list.
     cursors: Vec<usize>,
 }
@@ -232,14 +322,14 @@ impl TFIDFMatcher {
         // Build the inverted index once from the doc-major TF-IDF matrix, then drop the matrix —
         // the postings hold the same nonzeros, transposed, so memory is unchanged.
         let n_docs = haystack_tfidf.rows();
-        let mut postings: Vec<Vec<(u32, f64)>> = vec![Vec::new(); haystack_tfidf.cols()];
+        let mut lists: Vec<Vec<(u32, f64)>> = vec![Vec::new(); haystack_tfidf.cols()];
         for (doc, row) in haystack_tfidf.outer_iterator().enumerate() {
             for (feature, &weight) in row.iter() {
-                postings[feature].push((u32::try_from(doc).expect("corpus exceeds u32"), weight));
+                lists[feature].push((u32::try_from(doc).expect("corpus exceeds u32"), weight));
             }
         }
-
-        let positive_weights = postings.iter().flatten().all(|&(_, w)| w > 0.0);
+        let positive_weights = lists.iter().flatten().all(|&(_, w)| w > 0.0);
+        let postings = Postings::new(lists);
         Ok(Self {
             haystack,
             fitted,
@@ -283,12 +373,12 @@ impl TFIDFMatcher {
         {
             return self.top_k_matches_scan(needle_v, q_norm, top_k);
         }
-        let features: Vec<(&[(u32, f64)], f64)> = needle_v
+        let features: Vec<(PostingList<'_>, Vec<f64>)> = needle_v
             .iter()
             .filter_map(|(feature, &q_weight)| {
-                self.postings
-                    .get(feature)
-                    .map(|list| (list.as_slice(), q_weight))
+                let list = self.postings.get(feature)?;
+                let products = list.products(q_weight);
+                Some((list, products))
             })
             .collect();
         BLOCK_SCRATCH.with(|cell| {
@@ -302,7 +392,7 @@ impl TFIDFMatcher {
             scores.resize(BLOCK as usize, 0.0);
             first.resize(BLOCK as usize, 0);
             if buckets.len() < features.len() {
-                buckets.resize_with(features.len(), Vec::new);
+                buckets.resize_with(features.len(), Bucket::default);
             }
             cursors.clear();
             cursors.resize(features.len(), 0);
@@ -313,28 +403,53 @@ impl TFIDFMatcher {
             while block_start < n_docs {
                 let block_end = block_start.saturating_add(BLOCK).min(n_docs);
                 let mut any = false;
-                for ((fi, &(list, q_weight)), cursor) in
+                for ((fi, (list, products)), cursor) in
                     (0u32..).zip(&features).zip(cursors.iter_mut())
                 {
-                    while let Some(&(doc, d_weight)) = list.get(*cursor) {
-                        if doc >= block_end {
-                            break;
+                    // Most n-grams occur once per document, so a single weight is the usual case.
+                    let docs = list.docs;
+                    let mut pos = *cursor;
+                    if let [product] = products[..] {
+                        while let Some(&doc) = docs.get(pos) {
+                            if doc >= block_end {
+                                break;
+                            }
+                            let local = doc - block_start;
+                            let score = &mut scores[local as usize];
+                            if *score == 0.0 {
+                                first[local as usize] = fi;
+                                touched.push(local);
+                            }
+                            *score += product;
+                            pos += 1;
                         }
-                        let local = doc - block_start;
-                        let score = &mut scores[local as usize];
-                        if *score == 0.0 {
-                            first[local as usize] = fi;
-                            touched.push(local);
+                    } else {
+                        while let Some(&doc) = docs.get(pos) {
+                            if doc >= block_end {
+                                break;
+                            }
+                            let local = doc - block_start;
+                            let score = &mut scores[local as usize];
+                            if *score == 0.0 {
+                                first[local as usize] = fi;
+                                touched.push(local);
+                            }
+                            *score += products[list.codes[pos] as usize];
+                            pos += 1;
                         }
-                        *score += q_weight * d_weight;
-                        *cursor += 1;
                     }
-                    any |= *cursor < list.len();
+                    *cursor = pos;
+                    any |= *cursor < list.docs.len();
                 }
+                // The similarity is computed here, where the block's norms are read nearly in
+                // order, rather than in the bucket order of the selection below.
                 for &local in touched.iter() {
                     let local_idx = local as usize;
-                    buckets[first[local_idx] as usize]
-                        .push((block_start + local, scores[local_idx]));
+                    let doc = block_start + local;
+                    let sim = self.similarity(scores[local_idx], q_norm, doc as usize);
+                    let bucket = &mut buckets[first[local_idx] as usize];
+                    bucket.docs.push(doc);
+                    bucket.sims.push(sim);
                     scores[local_idx] = 0.0;
                 }
                 touched.clear();
@@ -344,38 +459,63 @@ impl TFIDFMatcher {
                 block_start = block_end;
             }
 
-            let scored = buckets[..features.len()]
-                .iter()
-                .flatten()
-                .map(|&(doc, score)| (doc as usize, score));
-            let matches = self.select_top_k(scored, q_norm, top_k);
+            let matches = self.select_top_k(&buckets[..features.len()], top_k);
             for bucket in &mut buckets[..features.len()] {
-                bucket.clear();
+                bucket.docs.clear();
+                bucket.sims.clear();
             }
             matches
         })
     }
 
-    /// The streaming top-k over `(document, score)` pairs in first-touch order.
-    fn select_top_k(
-        &self,
-        scored: impl Iterator<Item = (usize, f64)>,
-        q_norm: f64,
-        top_k: usize,
-    ) -> Vec<MatchEntry<'_>> {
+    /// The cosine similarity of document `d` with dot product `score` against a query of norm
+    /// `q_norm`, exactly as the scan computes it.
+    #[inline]
+    fn similarity(&self, score: f64, q_norm: f64, d: usize) -> f64 {
+        let denom = q_norm * self.haystack_norm[d];
+        if denom == 0.0 { 0.0 } else { score / denom }
+    }
+
+    /// The streaming top-k over the buckets' documents in first-touch order (bucket by bucket):
+    /// the scan's heap, fed the same similarities in the same order.
+    ///
+    /// Once the heap is full a document enters only if its similarity beats the heap's minimum,
+    /// which never decreases; so runs of eight that cannot beat it are skipped with one vector
+    /// comparison, and only possible entrants take the heap path.
+    fn select_top_k(&self, buckets: &[Bucket], top_k: usize) -> Vec<MatchEntry<'_>> {
         let mut heap: BinaryHeap<Scored> = BinaryHeap::with_capacity(top_k + 1);
-        for (d, score) in scored {
-            let denom = q_norm * self.haystack_norm[d];
-            let sim = if denom == 0.0 { 0.0 } else { score / denom };
-            let entry = Scored { sim, idx: d };
-            if heap.len() < top_k {
-                heap.push(entry);
-            } else if heap
-                .peek()
-                .is_some_and(|min_entry| entry.sim > min_entry.sim)
-            {
-                heap.pop();
-                heap.push(entry);
+        for Bucket { docs, sims } in buckets {
+            let mut i = 0;
+            while i < sims.len() {
+                if heap.len() < top_k {
+                    heap.push(Scored {
+                        sim: sims[i],
+                        idx: docs[i] as usize,
+                    });
+                    i += 1;
+                    continue;
+                }
+                let Some(min) = heap.peek().map(|entry| entry.sim) else {
+                    break; // top_k == 0
+                };
+                while let Some(run) = sims.get(i..i + 8) {
+                    // Counted rather than short-circuited, so it compiles to vector compares.
+                    if run.iter().map(|&sim| u8::from(sim > min)).sum::<u8>() > 0 {
+                        break;
+                    }
+                    i += 8;
+                }
+                let Some(&sim) = sims.get(i) else {
+                    break;
+                };
+                if sim > min {
+                    heap.pop();
+                    heap.push(Scored {
+                        sim,
+                        idx: docs[i] as usize,
+                    });
+                }
+                i += 1;
             }
         }
         heap.into_sorted_vec()
@@ -410,12 +550,12 @@ impl TFIDFMatcher {
                 let Some(list) = self.postings.get(feature) else {
                     continue;
                 };
-                for &(doc, d_weight) in list {
+                for (&doc, &code) in list.docs.iter().zip(list.codes) {
                     let score = &mut scores[doc as usize];
                     if *score == 0.0 {
                         touched.push(doc);
                     }
-                    *score += q_weight * d_weight;
+                    *score += q_weight * list.values[code as usize];
                 }
             }
 
