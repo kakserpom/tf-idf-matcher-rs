@@ -180,3 +180,44 @@ fn blocked_scorer_matches_scan() {
         }
     }
 }
+
+/// The dictionary-encoded postings must decode to exactly the `(document, weight)` pairs of the
+/// TF-IDF matrix, transposed.
+#[test]
+fn postings_round_trip() {
+    let corpus = [
+        "ivan petrov",
+        "petrov ivan",
+        "aaa aaa aaa",
+        "anna maria anna",
+        "mohammed al mohammed",
+        "x",
+        "",
+    ];
+    for n in [2, 3] {
+        let processed: Vec<String> = corpus
+            .iter()
+            .map(|s| TFIDFMatcher::text_into_ngrams(s, n))
+            .collect();
+        let fitted = vectorizer::Vectorizer::fit(&processed);
+        let matrix = fitted.transform(&processed);
+        let mut expected: Vec<Vec<(u32, u64)>> = vec![Vec::new(); matrix.cols()];
+        for (doc, row) in matrix.outer_iterator().enumerate() {
+            for (feature, &weight) in row.iter() {
+                expected[feature].push((u32::try_from(doc).unwrap(), weight.to_bits()));
+            }
+        }
+        let matcher = TFIDFMatcher::new(corpus, n).unwrap();
+        for (feature, expected) in expected.iter().enumerate() {
+            let list = matcher.postings.get(feature).unwrap();
+            let decoded: Vec<(u32, u64)> = list
+                .docs
+                .iter()
+                .zip(list.codes)
+                .map(|(&doc, &code)| (doc, list.values[code as usize].to_bits()))
+                .collect();
+            assert_eq!(&decoded, expected, "n={n} feature={feature}");
+        }
+        assert!(matcher.postings.get(matrix.cols()).is_none());
+    }
+}
