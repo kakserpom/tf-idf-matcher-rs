@@ -94,6 +94,9 @@ pub struct TFIDFMatcher {
     haystack_norm: Vec<f64>,
     n_docs: usize,
     ngram_length: usize,
+    /// Every posting weight is positive, so a document's running score is nonzero from its first
+    /// posting on — the precondition of the blocked scorer (see `top_k_matches`).
+    positive_weights: bool,
 }
 
 /// Per-thread scratch for the sparse score accumulator, reused across queries so scoring allocates
@@ -105,8 +108,30 @@ struct ScoreScratch {
     touched: Vec<u32>,
 }
 
+/// Documents per block of the blocked scorer: its block-local score array (256 KiB) stays in cache.
+const BLOCK: u32 = 1 << 15;
+
+/// Corpora up to this many documents (a 1 MiB score array) are scored by the plain scan.
+const SCAN_MAX_DOCS: usize = 4 * BLOCK as usize;
+
+/// Per-thread scratch for the blocked scorer (see `TFIDFMatcher::top_k_matches`).
+#[derive(Default)]
+struct BlockScratch {
+    /// Block-local running scores.
+    scores: Vec<f64>,
+    /// Block-local index of the query feature that touched each document first.
+    first: Vec<u32>,
+    /// Block-local documents in first-touch order.
+    touched: Vec<u32>,
+    /// Per query feature: the documents it touched first, with their final scores, ascending.
+    buckets: Vec<Vec<(u32, f64)>>,
+    /// Per query feature: the position reached in its posting list.
+    cursors: Vec<usize>,
+}
+
 thread_local! {
     static SCRATCH: RefCell<ScoreScratch> = RefCell::new(ScoreScratch::default());
+    static BLOCK_SCRATCH: RefCell<BlockScratch> = RefCell::new(BlockScratch::default());
 }
 
 /// Rounds a similarity score to 2 decimal places.
@@ -214,6 +239,7 @@ impl TFIDFMatcher {
             }
         }
 
+        let positive_weights = postings.iter().flatten().all(|&(_, w)| w > 0.0);
         Ok(Self {
             haystack,
             fitted,
@@ -221,13 +247,150 @@ impl TFIDFMatcher {
             haystack_norm,
             n_docs,
             ngram_length,
+            positive_weights,
         })
     }
 
     /// Score a query's sparse TF-IDF vector against the corpus via the inverted index and return the
     /// top-`top_k` `(document, cosine similarity)` matches, highest first. Only documents sharing a
     /// feature with the query are visited; the per-thread accumulator is reset in place afterwards.
+    /// Top-k by cosine similarity. Same result as [`Self::top_k_matches_scan`], computed in
+    /// cache-sized blocks of documents.
+    ///
+    /// The scan accumulates each query feature's postings into a corpus-wide score array — a
+    /// cache miss per posting on a large corpus — then streams the touched documents, in
+    /// first-touch order, through a size-`top_k` heap whose tie-breaking depends on that order.
+    /// Here each block of documents is scored over all the features (in the same feature order,
+    /// so every score is the same floating-point sum) in a block-local array; each document is
+    /// filed under the feature that touched it first. The scan's first-touch order is exactly
+    /// "by first feature, then by document", which is reading those buckets in feature order,
+    /// so the heap sees the same scores in the same order.
     fn top_k_matches<'a>(
+        &'a self,
+        needle_v: CsVecView<f64>,
+        q_norm: f64,
+        top_k: usize,
+    ) -> Vec<MatchEntry<'a>> {
+        if top_k == 0 || q_norm == 0.0 {
+            return Vec::new();
+        }
+        // A zero or negative weight could bring a running score back to 0.0, which the scan
+        // would read as a fresh touch; keep its exact behaviour for such corpora and queries.
+        // A small corpus's score array fits in cache, where the plain scan is cheaper.
+        if self.n_docs <= SCAN_MAX_DOCS
+            || !self.positive_weights
+            || needle_v.iter().any(|(_, &q)| q <= 0.0)
+        {
+            return self.top_k_matches_scan(needle_v, q_norm, top_k);
+        }
+        let features: Vec<(&[(u32, f64)], f64)> = needle_v
+            .iter()
+            .filter_map(|(feature, &q_weight)| {
+                self.postings
+                    .get(feature)
+                    .map(|list| (list.as_slice(), q_weight))
+            })
+            .collect();
+        BLOCK_SCRATCH.with(|cell| {
+            let BlockScratch {
+                scores,
+                first,
+                touched,
+                buckets,
+                cursors,
+            } = &mut *cell.borrow_mut();
+            scores.resize(BLOCK as usize, 0.0);
+            first.resize(BLOCK as usize, 0);
+            if buckets.len() < features.len() {
+                buckets.resize_with(features.len(), Vec::new);
+            }
+            cursors.clear();
+            cursors.resize(features.len(), 0);
+
+            // Document ids are `u32` (checked at construction), so the block bounds are too.
+            let n_docs = u32::try_from(self.n_docs).expect("corpus exceeds u32");
+            let mut block_start = 0u32;
+            while block_start < n_docs {
+                let block_end = block_start.saturating_add(BLOCK).min(n_docs);
+                let mut any = false;
+                for ((fi, &(list, q_weight)), cursor) in
+                    (0u32..).zip(&features).zip(cursors.iter_mut())
+                {
+                    while let Some(&(doc, d_weight)) = list.get(*cursor) {
+                        if doc >= block_end {
+                            break;
+                        }
+                        let local = doc - block_start;
+                        let score = &mut scores[local as usize];
+                        if *score == 0.0 {
+                            first[local as usize] = fi;
+                            touched.push(local);
+                        }
+                        *score += q_weight * d_weight;
+                        *cursor += 1;
+                    }
+                    any |= *cursor < list.len();
+                }
+                for &local in touched.iter() {
+                    let local_idx = local as usize;
+                    buckets[first[local_idx] as usize]
+                        .push((block_start + local, scores[local_idx]));
+                    scores[local_idx] = 0.0;
+                }
+                touched.clear();
+                if !any {
+                    break;
+                }
+                block_start = block_end;
+            }
+
+            let scored = buckets[..features.len()]
+                .iter()
+                .flatten()
+                .map(|&(doc, score)| (doc as usize, score));
+            let matches = self.select_top_k(scored, q_norm, top_k);
+            for bucket in &mut buckets[..features.len()] {
+                bucket.clear();
+            }
+            matches
+        })
+    }
+
+    /// The streaming top-k over `(document, score)` pairs in first-touch order.
+    fn select_top_k(
+        &self,
+        scored: impl Iterator<Item = (usize, f64)>,
+        q_norm: f64,
+        top_k: usize,
+    ) -> Vec<MatchEntry<'_>> {
+        let mut heap: BinaryHeap<Scored> = BinaryHeap::with_capacity(top_k + 1);
+        for (d, score) in scored {
+            let denom = q_norm * self.haystack_norm[d];
+            let sim = if denom == 0.0 { 0.0 } else { score / denom };
+            let entry = Scored { sim, idx: d };
+            if heap.len() < top_k {
+                heap.push(entry);
+            } else if heap
+                .peek()
+                .is_some_and(|min_entry| entry.sim > min_entry.sim)
+            {
+                heap.pop();
+                heap.push(entry);
+            }
+        }
+        heap.into_sorted_vec()
+            .into_iter()
+            .map(|scored| MatchEntry {
+                haystack: &self.haystack[scored.idx],
+                haystack_idx: scored.idx,
+                confidence: round_confidence(scored.sim),
+            })
+            .collect()
+    }
+
+    /// The reference scorer: term-at-a-time over a corpus-wide score array, then a streaming
+    /// top-k over the documents in first-touch order.
+    fn top_k_matches_scan<'a>(
         &'a self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
