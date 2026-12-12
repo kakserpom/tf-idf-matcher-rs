@@ -221,3 +221,38 @@ fn postings_round_trip() {
         assert!(matcher.postings.get(matrix.cols()).is_none());
     }
 }
+
+/// The parallel `fit_transform` must equal `fit` followed by `transform`: same vocabulary ids, same
+/// rows, same weights bit for bit.
+#[test]
+fn fit_transform_matches_fit_then_transform() {
+    let corpus: Vec<String> = [
+        "ivan petrov",
+        "petrov ivan",
+        "aaa aaa aaa",
+        "anna maria anna",
+        "mohammed al mohammed",
+        "x",
+        "",
+        "Élodie ÇA",
+        "ivan ivanovich ivanov",
+    ]
+    .iter()
+    .map(std::string::ToString::to_string)
+    .collect();
+    for n in [2, 3] {
+        let processed: Vec<String> = corpus
+            .iter()
+            .map(|s| TFIDFMatcher::text_into_ngrams(s, n))
+            .collect();
+        let fitted = vectorizer::Vectorizer::fit(&processed);
+        let expected = fitted.transform(&processed);
+        let (_, actual) = vectorizer::Vectorizer::fit_transform(&processed);
+        assert_eq!(expected.shape(), actual.shape(), "n={n}");
+        for (e, a) in expected.outer_iterator().zip(actual.outer_iterator()) {
+            assert_eq!(e.indices(), a.indices(), "n={n}");
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(e.data()), bits(a.data()), "n={n}");
+        }
+    }
+}

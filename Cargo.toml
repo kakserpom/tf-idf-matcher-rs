@@ -13,6 +13,7 @@ categories = ["text-processing", "algorithms"]
 [workspace]
 
 [dependencies]
+rayon = "1"
 sprs = "0.11"
 unicode-normalization = "0.1"
 

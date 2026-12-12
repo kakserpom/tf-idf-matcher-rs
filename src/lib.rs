@@ -309,14 +309,14 @@ impl TFIDFMatcher {
     where
         T: Into<String>,
     {
+        use rayon::prelude::*;
         let haystack: Vec<String> = haystack.into_iter().map(Into::into).collect();
         let processed_haystack: Vec<String> = haystack
-            .iter()
+            .par_iter()
             .map(|s| Self::text_into_ngrams(s, ngram_length))
             .collect();
 
-        let fitted = Vectorizer::fit(&processed_haystack);
-        let haystack_tfidf = fitted.transform(&processed_haystack);
+        let (fitted, haystack_tfidf) = Vectorizer::fit_transform(&processed_haystack);
         let haystack_norm = haystack_tfidf.normalize();
 
         // Build the inverted index once from the doc-major TF-IDF matrix, then drop the matrix —

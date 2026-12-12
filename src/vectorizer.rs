@@ -47,6 +47,8 @@ pub(crate) struct Vectorizer {
 impl Vectorizer {
     /// Learns a vocabulary from `docs`. Each document is normalized and split on whitespace; every
     /// distinct token becomes a feature.
+    /// The sequential reference for [`Self::fit_transform`]'s vocabulary.
+    #[cfg(test)]
     pub(crate) fn fit<I, S>(docs: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -64,6 +66,74 @@ impl Vectorizer {
     }
 
     /// Number of learned features (vocabulary size).
+    /// [`Self::fit`] followed by [`Self::transform`] of the same documents, with the same result,
+    /// computed in parallel: each document is normalized once (instead of once per pass) and its
+    /// counts are taken independently; only the vocabulary, whose ids follow first occurrence in
+    /// document order, is built sequentially.
+    pub(crate) fn fit_transform(docs: &[String]) -> (Self, CsMat<f64>) {
+        use rayon::prelude::*;
+        let normalized: Vec<String> = docs.par_iter().map(|d| normalize_document(d)).collect();
+
+        let mut vocabulary: HashMap<String, usize> = HashMap::new();
+        for doc in &normalized {
+            for token in doc.split_whitespace() {
+                if !vocabulary.contains_key(token) {
+                    let next = vocabulary.len();
+                    vocabulary.insert(token.to_owned(), next);
+                }
+            }
+        }
+        let fitted = Self { vocabulary };
+        let n_features = fitted.n_features();
+
+        // Per document: its distinct features in ascending order with their counts — what
+        // `transform` produces from its dense counter.
+        let rows: Vec<(Vec<usize>, Vec<f64>)> = normalized
+            .par_iter()
+            .map(|doc| {
+                let mut ids: Vec<usize> = doc
+                    .split_whitespace()
+                    .filter_map(|token| fitted.vocabulary.get(token).copied())
+                    .collect();
+                ids.sort_unstable();
+                let mut indices = Vec::new();
+                let mut values = Vec::new();
+                for id in ids {
+                    if indices.last() == Some(&id) {
+                        *values.last_mut().expect("parallel to indices") += 1.0;
+                    } else {
+                        indices.push(id);
+                        values.push(1.0);
+                    }
+                }
+                (indices, values)
+            })
+            .collect();
+        let mut doc_freqs = vec![0usize; n_features];
+        for (indices, _) in &rows {
+            for &idx in indices {
+                doc_freqs[idx] += 1;
+            }
+        }
+        let n_docs = rows.len();
+        let rows: Vec<(Vec<usize>, Vec<f64>)> = rows
+            .into_par_iter()
+            .map(|(indices, mut values)| {
+                for (value, &col) in values.iter_mut().zip(&indices) {
+                    *value *= smooth_idf(n_docs, doc_freqs[col]);
+                }
+                (indices, values)
+            })
+            .collect();
+        let mut matrix = CsMat::empty(CompressedStorage::CSR, n_features);
+        matrix.reserve_outer_dim_exact(n_docs);
+        for (indices, values) in rows {
+            let row = CsVec::new(n_features, indices, values);
+            matrix = matrix.append_outer_csvec(row.view());
+        }
+        (fitted, matrix)
+    }
+
     pub(crate) fn n_features(&self) -> usize {
         self.vocabulary.len()
     }
