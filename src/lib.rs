@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::cmp::Ordering::Equal;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 mod vectorizer;
 use vectorizer::Vectorizer;
@@ -86,7 +87,8 @@ impl Normalize for CsMat<f64> {
 /// query.
 #[derive(Debug, Clone)]
 pub struct TFIDFMatcher {
-    haystack: Vec<String>,
+    /// The corpus; shared by the matchers built on it with [`Self::from_shared`].
+    haystack: Arc<[Box<str>]>,
     fitted: Vectorizer,
     /// Inverted index: for each feature (n-gram), the documents in which it occurs with their
     /// tf-idf weights.
@@ -394,6 +396,13 @@ impl TFIDFMatcher {
         }
         result
     }
+    /// The corpus, shareable with another matcher via [`Self::from_shared`]. A match's
+    /// [`MatchEntry::haystack_idx`] indexes it.
+    #[must_use]
+    pub fn shared_haystack(&self) -> &Arc<[Box<str>]> {
+        &self.haystack
+    }
+
     /// Creates a new TF-IDF matcher from a corpus of strings.
     ///
     /// # Arguments
@@ -413,8 +422,28 @@ impl TFIDFMatcher {
     where
         T: Into<String>,
     {
+        let haystack: Arc<[Box<str>]> = haystack
+            .into_iter()
+            .map(|s| s.into().into_boxed_str())
+            .collect();
+        Self::from_shared(haystack, ngram_length)
+    }
+
+    /// Creates a new TF-IDF matcher over a corpus shared with other matchers — typically
+    /// [`Self::shared_haystack`] of a matcher with another n-gram length — without copying it.
+    ///
+    /// # Errors
+    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    ///
+    /// # Panics
+    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
+    /// document indices as `u32`).
+    #[must_use = "building a matcher is costly"]
+    pub fn from_shared(
+        haystack: Arc<[Box<str>]>,
+        ngram_length: usize,
+    ) -> Result<Self, MatcherError> {
         use rayon::prelude::*;
-        let haystack: Vec<String> = haystack.into_iter().map(Into::into).collect();
         let processed_haystack: Vec<String> = haystack
             .par_iter()
             .map(|s| Self::text_into_ngrams(s, ngram_length))
