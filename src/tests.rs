@@ -275,3 +275,42 @@ fn fit_transform_matches_fit_then_transform() {
         }
     }
 }
+
+/// A matcher built with `from_shared` on another matcher's corpus must match exactly as one built
+/// with `new` on the same strings, and share the corpus rather than copy it.
+#[test]
+fn from_shared_matches_new() {
+    let corpus = [
+        "ivan petrov",
+        "petrov ivan",
+        "anna maria",
+        "mohammed al mohammed",
+        "maria anna petrova",
+    ];
+    let bigrams = TFIDFMatcher::new(corpus, 2).unwrap();
+    let shared = TFIDFMatcher::from_shared(bigrams.shared_haystack().clone(), 3).unwrap();
+    let fresh = TFIDFMatcher::new(corpus, 3).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        bigrams.shared_haystack(),
+        shared.shared_haystack()
+    ));
+    for needle in ["ivan petrov", "petrova maria", "mohamed", "zzz"] {
+        let key = |matches: Vec<MatchEntry>| {
+            matches
+                .into_iter()
+                .map(|m| {
+                    (
+                        m.haystack_idx,
+                        m.haystack.to_owned(),
+                        m.confidence.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            key(shared.find(needle, 3).unwrap().matches),
+            key(fresh.find(needle, 3).unwrap().matches),
+            "{needle}"
+        );
+    }
+}
