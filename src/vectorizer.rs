@@ -25,7 +25,22 @@ use unicode_normalization::UnicodeNormalization;
 /// Smooth inverse document frequency, matching linfa's `TfIdfMethod::Smooth`.
 // Document counts and frequencies are small integers; f64 represents them exactly here.
 /// One document's distinct features, ascending, with their counts.
-pub(crate) type CountRow = Box<[(u32, u32)]>;
+///
+/// Stored as the document's feature occurrences, ascending — a feature that occurs `k` times is
+/// listed `k` times — and read as `(feature, count)` runs with [`counts`]. Nearly every count is
+/// 1, so this is about half the size of explicit pairs, and the rows of a large corpus are the
+/// largest thing building a matcher holds.
+pub(crate) type CountRow = Box<[u32]>;
+
+/// The `(feature, count)` pairs of a [`CountRow`], ascending by feature.
+pub(crate) fn counts(row: &[u32]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    row.chunk_by(|a, b| a == b).map(|run| {
+        (
+            run[0],
+            u32::try_from(run.len()).expect("a document of over 4G tokens"),
+        )
+    })
+}
 
 #[allow(clippy::cast_precision_loss)]
 #[inline]
@@ -74,43 +89,67 @@ impl Vectorizer {
     /// the smoothed idf — plus each feature's document frequency. Computed in parallel: each
     /// document is normalized once and counted independently; only the vocabulary, whose ids
     /// follow first occurrence in document order, is built sequentially.
+    #[cfg(test)]
     pub(crate) fn fit_counts(docs: &[String]) -> (Self, Vec<CountRow>, Vec<usize>) {
+        Self::fit_counts_with(docs.len(), |i| docs[i].clone())
+    }
+
+    /// [`Self::fit_counts`] over `n_docs` documents produced on demand: `doc(i)` is document `i`'s
+    /// whitespace-separated tokens (before normalization).
+    ///
+    /// The documents are taken in order, a chunk at a time: a chunk's token strings are built in
+    /// parallel, entered into the vocabulary in document order (so ids follow first occurrence
+    /// exactly as when every document is at hand), counted in parallel, and dropped. A corpus's
+    /// token strings are several times its text, so holding them all at once is most of what
+    /// building a matcher would otherwise need.
+    pub(crate) fn fit_counts_with(
+        n_docs: usize,
+        doc: impl Fn(usize) -> String + Sync,
+    ) -> (Self, Vec<CountRow>, Vec<usize>) {
         use rayon::prelude::*;
-        let normalized: Vec<String> = docs.par_iter().map(|d| normalize_document(d)).collect();
+        /// Documents per chunk: enough for the parallel passes to pay off, few enough that a
+        /// chunk's strings stay a small fraction of the corpus.
+        const CHUNK: usize = 1 << 16;
 
-        let mut vocabulary: HashMap<String, usize> = HashMap::new();
-        for doc in &normalized {
-            for token in doc.split_whitespace() {
-                if !vocabulary.contains_key(token) {
-                    let next = vocabulary.len();
-                    vocabulary.insert(token.to_owned(), next);
-                }
-            }
-        }
-        let fitted = Self { vocabulary };
-
-        let rows: Vec<CountRow> = normalized
-            .par_iter()
-            .map(|doc| {
-                let mut ids: Vec<u32> = doc
-                    .split_whitespace()
-                    .filter_map(|token| fitted.vocabulary.get(token))
-                    .map(|&id| u32::try_from(id).expect("vocabulary exceeds u32"))
-                    .collect();
-                ids.sort_unstable();
-                let mut row: Vec<(u32, u32)> = Vec::new();
-                for id in ids {
-                    match row.last_mut() {
-                        Some((last, count)) if *last == id => *count += 1,
-                        _ => row.push((id, 1)),
+        let mut fitted = Self {
+            vocabulary: HashMap::new(),
+        };
+        let mut rows: Vec<CountRow> = Vec::with_capacity(n_docs);
+        let mut chunk_rows: Vec<CountRow> = Vec::new();
+        let mut start = 0;
+        while start < n_docs {
+            let end = (start + CHUNK).min(n_docs);
+            let normalized: Vec<String> = (start..end)
+                .into_par_iter()
+                .map(|i| normalize_document(&doc(i)))
+                .collect();
+            for tokens in &normalized {
+                for token in tokens.split_whitespace() {
+                    if !fitted.vocabulary.contains_key(token) {
+                        let next = fitted.vocabulary.len();
+                        fitted.vocabulary.insert(token.to_owned(), next);
                     }
                 }
-                row.into_boxed_slice()
-            })
-            .collect();
+            }
+            let vocabulary = &fitted.vocabulary;
+            normalized
+                .par_iter()
+                .map(|tokens| {
+                    let mut ids: Vec<u32> = tokens
+                        .split_whitespace()
+                        .filter_map(|token| vocabulary.get(token))
+                        .map(|&id| u32::try_from(id).expect("vocabulary exceeds u32"))
+                        .collect();
+                    ids.sort_unstable();
+                    ids.into_boxed_slice()
+                })
+                .collect_into_vec(&mut chunk_rows);
+            rows.append(&mut chunk_rows);
+            start = end;
+        }
         let mut doc_freqs = vec![0usize; fitted.n_features()];
         for row in &rows {
-            for &(id, _) in row {
+            for (id, _) in counts(row) {
                 doc_freqs[id as usize] += 1;
             }
         }
@@ -133,10 +172,9 @@ impl Vectorizer {
         let mut matrix = CsMat::empty(CompressedStorage::CSR, n_features);
         matrix.reserve_outer_dim_exact(n_docs);
         for row in rows {
-            let indices: Vec<usize> = row.iter().map(|&(id, _)| id as usize).collect();
-            let values: Vec<f64> = row
-                .iter()
-                .map(|&(id, count)| f64::from(count) * smooth_idf(n_docs, doc_freqs[id as usize]))
+            let indices: Vec<usize> = counts(&row).map(|(id, _)| id as usize).collect();
+            let values: Vec<f64> = counts(&row)
+                .map(|(id, count)| f64::from(count) * smooth_idf(n_docs, doc_freqs[id as usize]))
                 .collect();
             let row = CsVec::new(n_features, indices, values);
             matrix = matrix.append_outer_csvec(row.view());
