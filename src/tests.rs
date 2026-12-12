@@ -230,10 +230,8 @@ fn postings_round_trip_on(corpus: &[&str], wide: bool) {
         for (feature, expected) in expected.iter().enumerate() {
             let list = matcher.postings.get(feature).unwrap();
             let decoded: Vec<(u32, u64)> = list
-                .docs
-                .iter()
-                .enumerate()
-                .map(|(pos, &doc)| (doc, list.values[list.codes.get(pos)].to_bits()))
+                .documents()
+                .map(|(pos, doc)| (doc, list.values[list.codes.get(pos)].to_bits()))
                 .collect();
             assert_eq!(&decoded, expected, "n={n} feature={feature}");
         }

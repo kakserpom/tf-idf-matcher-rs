@@ -112,14 +112,20 @@ struct ScoreScratch {
 
 /// The inverted index, feature-major and flattened. Within a feature the weights take only a
 /// handful of values (a weight is the n-gram's count in the document times its idf), so each
-/// posting stores its document and the index of its weight in the feature's own value table: 5
-/// bytes instead of 16 for `(u32, f64)`, which is most of the bytes a query reads.
+/// posting stores its document and the index of its weight in the feature's own value table.
+/// And a list is ascending, so its documents are stored as their low 16 bits, with a short
+/// directory per feature of where each 65,536-document chunk begins. That is 3 bytes a posting
+/// instead of 16 for `(u32, f64)`, which is most of the bytes a query reads.
 #[derive(Debug, Clone)]
 struct Postings {
     /// `docs[offsets[f]..offsets[f + 1]]` (and the same range of `codes`) is feature `f`'s list,
-    /// by ascending document.
+    /// by ascending document; each entry is the document's low 16 bits (see `chunks`).
     offsets: Vec<usize>,
-    docs: Vec<u32>,
+    docs: Vec<u16>,
+    /// `chunks[chunk_offsets[f]..chunk_offsets[f + 1]]` are the chunks feature `f` has documents
+    /// in, ascending.
+    chunk_offsets: Vec<usize>,
+    chunks: Vec<Chunk>,
     codes: Codes,
     /// `values[value_offsets[f]..value_offsets[f + 1]]` are feature `f`'s distinct weights.
     value_offsets: Vec<usize>,
@@ -151,15 +157,48 @@ impl CodeSlice<'_> {
     }
 }
 
+/// Documents per chunk of a posting list: the range of the stored low bits.
+const CHUNK_BITS: u32 = 16;
+
+/// A run of a feature's postings whose documents share their high bits.
+#[derive(Debug, Clone, Copy)]
+struct Chunk {
+    /// The documents' high bits: `document >> CHUNK_BITS`.
+    id: u32,
+    /// Where the run begins in the feature's list (it ends where the next chunk begins).
+    start: u32,
+}
+
 /// One feature's postings (see [`Postings`]).
 #[derive(Clone, Copy)]
 struct PostingList<'a> {
-    docs: &'a [u32],
+    /// The documents' low bits.
+    docs: &'a [u16],
+    chunks: &'a [Chunk],
     codes: CodeSlice<'a>,
     values: &'a [f64],
 }
 
-impl PostingList<'_> {
+impl<'a> PostingList<'a> {
+    /// The list's positions in chunk `index` of `chunks`.
+    #[inline]
+    fn chunk_range(&self, index: usize) -> std::ops::Range<usize> {
+        let end = self
+            .chunks
+            .get(index + 1)
+            .map_or(self.docs.len(), |next| next.start as usize);
+        self.chunks[index].start as usize..end
+    }
+
+    /// The documents, ascending, each with its position in the list.
+    fn documents(self) -> impl Iterator<Item = (usize, u32)> + 'a {
+        (0..self.chunks.len()).flat_map(move |index| {
+            let base = self.chunks[index].id << CHUNK_BITS;
+            self.chunk_range(index)
+                .map(move |pos| (pos, base | u32::from(self.docs[pos])))
+        })
+    }
+
     /// `q_weight * weight` for each of the feature's weights — the products the scorers add, so
     /// a posting's contribution is the same `f64` as with its weight stored inline.
     fn products(&self, q_weight: f64) -> Vec<f64> {
@@ -187,7 +226,8 @@ impl Postings {
             offsets.push(offsets.last().copied().unwrap_or(0) + df);
         }
         let total = offsets[n_features];
-        let mut docs = vec![0u32; total];
+        let mut docs = vec![0u16; total];
+        let mut directories: Vec<Vec<Chunk>> = vec![Vec::new(); n_features];
         let mut codes = vec![0u16; total];
         let mut max_code = 0u16;
         let mut cursor: Vec<usize> = offsets[..n_features].to_vec();
@@ -207,7 +247,19 @@ impl Postings {
                         table.len() - 1
                     });
                 let at = cursor[feature];
-                docs[at] = doc;
+                // Truncation intended: the low bits; the high ones go to the directory.
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    docs[at] = doc as u16;
+                }
+                let chunk = doc >> CHUNK_BITS;
+                let directory = &mut directories[feature];
+                if directory.last().is_none_or(|last| last.id != chunk) {
+                    directory.push(Chunk {
+                        id: chunk,
+                        start: u32::try_from(at - offsets[feature]).expect("corpus exceeds u32"),
+                    });
+                }
                 let code =
                     u16::try_from(code).expect("an n-gram with over 65,536 distinct weights");
                 codes[at] = code;
@@ -234,9 +286,18 @@ impl Postings {
         } else {
             Codes::Wide(codes)
         };
+        let mut chunk_offsets = Vec::with_capacity(n_features + 1);
+        chunk_offsets.push(0usize);
+        let mut chunks = Vec::with_capacity(directories.iter().map(Vec::len).sum());
+        for directory in directories {
+            chunks.extend(directory);
+            chunk_offsets.push(chunks.len());
+        }
         Self {
             offsets,
             docs,
+            chunk_offsets,
+            chunks,
             codes,
             value_offsets,
             values,
@@ -248,6 +309,7 @@ impl Postings {
         let (vstart, vend) = (self.value_offsets[feature], self.value_offsets[feature + 1]);
         Some(PostingList {
             docs: &self.docs[start..end],
+            chunks: &self.chunks[self.chunk_offsets[feature]..self.chunk_offsets[feature + 1]],
             codes: match &self.codes {
                 Codes::Narrow(codes) => CodeSlice::Narrow(&codes[start..end]),
                 Codes::Wide(codes) => CodeSlice::Wide(&codes[start..end]),
@@ -269,7 +331,8 @@ struct Bucket {
     sims: Vec<f64>,
 }
 
-/// One query feature's pass over one block of the blocked scorer.
+/// One query feature's pass over one block of the blocked scorer. A block lies within one chunk
+/// of the posting lists, and its bounds are relative to that chunk, like the stored documents.
 #[derive(Clone, Copy)]
 struct BlockRange {
     start: u32,
@@ -279,18 +342,20 @@ struct BlockRange {
 }
 
 impl BlockRange {
-    /// Adds `weight(pos)` to the block-local score of each document of `docs` from `pos` on that
-    /// falls in the block, recording the documents touched first (in `first` and `touched`).
-    /// Returns the position of the first document past the block.
+    /// Adds `weight(pos)` to the block-local score of each document of `docs` (the block's chunk
+    /// of a list, up to the chunk's end) from `pos` on that falls in the block, recording the
+    /// documents touched first (in `first` and `touched`). Returns the position of the first
+    /// document past the block.
     #[inline]
     fn accumulate(
         self,
-        docs: &[u32],
+        docs: &[u16],
         mut pos: usize,
         (scores, first, touched): (&mut [f64], &mut [u32], &mut Vec<u32>),
         weight: impl Fn(usize) -> f64,
     ) -> usize {
         while let Some(&doc) = docs.get(pos) {
+            let doc = u32::from(doc);
             if doc >= self.end {
                 break;
             }
@@ -321,8 +386,8 @@ struct BlockScratch {
     touched: Vec<u32>,
     /// Per query feature: the documents it touched first, with their similarities, ascending.
     buckets: Vec<Bucket>,
-    /// Per query feature: the position reached in its posting list.
-    cursors: Vec<usize>,
+    /// Per query feature: the position reached in its posting list, and the chunk it is in.
+    cursors: Vec<(usize, usize)>,
 }
 
 thread_local! {
@@ -542,7 +607,7 @@ impl TFIDFMatcher {
                 buckets.resize_with(features.len(), Bucket::default);
             }
             cursors.clear();
-            cursors.resize(features.len(), 0);
+            cursors.resize(features.len(), (0, 0));
 
             // Document ids are `u32` (checked at construction), so the block bounds are too.
             let n_docs = u32::try_from(self.n_docs).expect("corpus exceeds u32");
@@ -550,32 +615,41 @@ impl TFIDFMatcher {
             while block_start < n_docs {
                 let block_end = block_start.saturating_add(BLOCK).min(n_docs);
                 let mut any = false;
+                // A block is within one chunk (`BLOCK` divides the chunk size).
+                let chunk = block_start >> CHUNK_BITS;
+                let base = chunk << CHUNK_BITS;
                 for ((fi, (list, products)), cursor) in
                     (0u32..).zip(&features).zip(cursors.iter_mut())
                 {
+                    let (pos, chunk_index) = *cursor;
+                    // The list's earlier chunks are consumed by now, so its current one is this
+                    // block's or a later one.
+                    if list.chunks.get(chunk_index).is_none_or(|c| c.id != chunk) {
+                        any |= chunk_index < list.chunks.len();
+                        continue;
+                    }
+                    let chunk_end = list.chunk_range(chunk_index).end;
+                    let docs = &list.docs[..chunk_end];
                     let block = BlockRange {
-                        start: block_start,
-                        end: block_end,
+                        start: block_start - base,
+                        end: block_end - base,
                         feature: fi,
                     };
                     let state = (&mut scores[..], &mut first[..], &mut *touched);
                     // Most n-grams occur once per document, so a single weight is the usual case;
                     // otherwise one loop per code width, so the width is not tested per posting.
                     let pos = match (products.as_slice(), list.codes) {
-                        (&[product], _) => block.accumulate(list.docs, *cursor, state, |_| product),
+                        (&[product], _) => block.accumulate(docs, pos, state, |_| product),
                         (_, CodeSlice::Narrow(codes)) => {
-                            block.accumulate(list.docs, *cursor, state, |pos| {
+                            block.accumulate(docs, pos, state, |pos| {
                                 products[usize::from(codes[pos])]
                             })
                         }
-                        (_, CodeSlice::Wide(codes)) => {
-                            block.accumulate(list.docs, *cursor, state, |pos| {
-                                products[usize::from(codes[pos])]
-                            })
-                        }
+                        (_, CodeSlice::Wide(codes)) => block
+                            .accumulate(docs, pos, state, |pos| products[usize::from(codes[pos])]),
                     };
-                    *cursor = pos;
-                    any |= *cursor < list.docs.len();
+                    *cursor = (pos, chunk_index + usize::from(pos == chunk_end));
+                    any |= pos < list.docs.len();
                 }
                 // The similarity is computed here, where the block's norms are read nearly in
                 // order, rather than in the bucket order of the selection below.
@@ -688,12 +762,12 @@ impl TFIDFMatcher {
                 };
                 macro_rules! accumulate {
                     ($codes:expr) => {
-                        for (&doc, &code) in list.docs.iter().zip($codes) {
+                        for (pos, doc) in list.documents() {
                             let score = &mut scores[doc as usize];
                             if *score == 0.0 {
                                 touched.push(doc);
                             }
-                            *score += q_weight * list.values[usize::from(code)];
+                            *score += q_weight * list.values[usize::from($codes[pos])];
                         }
                     };
                 }
