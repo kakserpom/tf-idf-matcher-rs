@@ -468,6 +468,14 @@ impl TFIDFMatcher {
         &self.haystack
     }
 
+    /// Drops the corpus strings, for a caller that identifies matches by
+    /// [`MatchEntry::haystack_idx`] alone: the matcher needs them only to fill
+    /// [`MatchEntry::haystack`], which is empty from then on. A corpus shared with other matchers
+    /// is freed once each of them has discarded it.
+    pub fn discard_haystack(&mut self) {
+        self.haystack = Arc::from(Vec::new());
+    }
+
     /// Creates a new TF-IDF matcher from a corpus of strings.
     ///
     /// # Arguments
@@ -731,7 +739,7 @@ impl TFIDFMatcher {
         heap.into_sorted_vec()
             .into_iter()
             .map(|scored| MatchEntry {
-                haystack: &self.haystack[scored.idx],
+                haystack: self.haystack.get(scored.idx).map_or("", |s| s),
                 haystack_idx: scored.idx,
                 confidence: round_confidence(scored.sim),
             })
@@ -799,7 +807,7 @@ impl TFIDFMatcher {
             heap.into_sorted_vec()
                 .into_iter()
                 .map(|scored| MatchEntry {
-                    haystack: &self.haystack[scored.idx],
+                    haystack: self.haystack.get(scored.idx).map_or("", |s| s),
                     haystack_idx: scored.idx,
                     confidence: round_confidence(scored.sim),
                 })

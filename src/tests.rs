@@ -312,3 +312,27 @@ fn from_shared_matches_new() {
         );
     }
 }
+
+/// Discarding the corpus leaves the matches as they were, but for their (now empty) strings.
+#[test]
+fn discard_haystack_keeps_matches() {
+    let corpus = [
+        "ivan petrov",
+        "petrov ivan",
+        "anna maria",
+        "maria anna petrova",
+    ];
+    let mut matcher = TFIDFMatcher::new(corpus, 3).unwrap();
+    let key = |matches: Vec<MatchEntry>| {
+        matches
+            .into_iter()
+            .map(|m| (m.haystack_idx, m.confidence.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    let before = key(matcher.find("ivan petrov", 3).unwrap().matches);
+    matcher.discard_haystack();
+    let after = matcher.find("ivan petrov", 3).unwrap().matches;
+    assert!(after.iter().all(|m| m.haystack.is_empty()));
+    assert_eq!(key(after), before);
+    assert_ne!(before, Vec::new());
+}
