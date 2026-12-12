@@ -110,7 +110,7 @@ struct ScoreScratch {
 
 /// The inverted index, feature-major and flattened. Within a feature the weights take only a
 /// handful of values (a weight is the n-gram's count in the document times its idf), so each
-/// posting stores its document and the index of its weight in the feature's own value table: 6
+/// posting stores its document and the index of its weight in the feature's own value table: 5
 /// bytes instead of 16 for `(u32, f64)`, which is most of the bytes a query reads.
 #[derive(Debug, Clone)]
 struct Postings {
@@ -118,17 +118,42 @@ struct Postings {
     /// by ascending document.
     offsets: Vec<usize>,
     docs: Vec<u32>,
-    codes: Vec<u16>,
+    codes: Codes,
     /// `values[value_offsets[f]..value_offsets[f + 1]]` are feature `f`'s distinct weights.
     value_offsets: Vec<usize>,
     values: Vec<f64>,
+}
+
+/// The postings' weight indices: a byte each, unless some feature has more than 256 distinct
+/// weights (a document repeating one n-gram hundreds of times), which takes two bytes each.
+#[derive(Debug, Clone)]
+enum Codes {
+    Narrow(Vec<u8>),
+    Wide(Vec<u16>),
+}
+
+/// A range of [`Codes`].
+#[derive(Clone, Copy)]
+enum CodeSlice<'a> {
+    Narrow(&'a [u8]),
+    Wide(&'a [u16]),
+}
+
+#[cfg(test)]
+impl CodeSlice<'_> {
+    fn get(self, pos: usize) -> usize {
+        match self {
+            CodeSlice::Narrow(codes) => usize::from(codes[pos]),
+            CodeSlice::Wide(codes) => usize::from(codes[pos]),
+        }
+    }
 }
 
 /// One feature's postings (see [`Postings`]).
 #[derive(Clone, Copy)]
 struct PostingList<'a> {
     docs: &'a [u32],
-    codes: &'a [u16],
+    codes: CodeSlice<'a>,
     values: &'a [f64],
 }
 
@@ -162,6 +187,7 @@ impl Postings {
         let total = offsets[n_features];
         let mut docs = vec![0u32; total];
         let mut codes = vec![0u16; total];
+        let mut max_code = 0u16;
         let mut cursor: Vec<usize> = offsets[..n_features].to_vec();
         let mut tables: Vec<Vec<f64>> = vec![Vec::new(); n_features];
         for (doc, row) in rows.iter().enumerate() {
@@ -180,8 +206,10 @@ impl Postings {
                     });
                 let at = cursor[feature];
                 docs[at] = doc;
-                codes[at] =
+                let code =
                     u16::try_from(code).expect("an n-gram with over 65,536 distinct weights");
+                codes[at] = code;
+                max_code = max_code.max(code);
                 cursor[feature] += 1;
             }
         }
@@ -192,6 +220,18 @@ impl Postings {
             values.extend(table);
             value_offsets.push(values.len());
         }
+        let codes = if u8::try_from(max_code).is_ok() {
+            // Narrowed in place: `into_iter` + `collect` reuses the allocation, and the result is
+            // shrunk to its byte length.
+            let mut narrow: Vec<u8> = codes
+                .into_iter()
+                .map(|code| u8::try_from(code).unwrap_or(u8::MAX))
+                .collect();
+            narrow.shrink_to_fit();
+            Codes::Narrow(narrow)
+        } else {
+            Codes::Wide(codes)
+        };
         Self {
             offsets,
             docs,
@@ -206,7 +246,10 @@ impl Postings {
         let (vstart, vend) = (self.value_offsets[feature], self.value_offsets[feature + 1]);
         Some(PostingList {
             docs: &self.docs[start..end],
-            codes: &self.codes[start..end],
+            codes: match &self.codes {
+                Codes::Narrow(codes) => CodeSlice::Narrow(&codes[start..end]),
+                Codes::Wide(codes) => CodeSlice::Wide(&codes[start..end]),
+            },
             values: &self.values[vstart..vend],
         })
     }
@@ -222,6 +265,44 @@ const BLOCK: u32 = 1 << 13;
 struct Bucket {
     docs: Vec<u32>,
     sims: Vec<f64>,
+}
+
+/// One query feature's pass over one block of the blocked scorer.
+#[derive(Clone, Copy)]
+struct BlockRange {
+    start: u32,
+    end: u32,
+    /// The feature's index among the query's.
+    feature: u32,
+}
+
+impl BlockRange {
+    /// Adds `weight(pos)` to the block-local score of each document of `docs` from `pos` on that
+    /// falls in the block, recording the documents touched first (in `first` and `touched`).
+    /// Returns the position of the first document past the block.
+    #[inline]
+    fn accumulate(
+        self,
+        docs: &[u32],
+        mut pos: usize,
+        (scores, first, touched): (&mut [f64], &mut [u32], &mut Vec<u32>),
+        weight: impl Fn(usize) -> f64,
+    ) -> usize {
+        while let Some(&doc) = docs.get(pos) {
+            if doc >= self.end {
+                break;
+            }
+            let local = doc - self.start;
+            let score = &mut scores[local as usize];
+            if *score == 0.0 {
+                first[local as usize] = self.feature;
+                touched.push(local);
+            }
+            *score += weight(pos);
+            pos += 1;
+        }
+        pos
+    }
 }
 
 /// Corpora up to this many documents (a 1 MiB score array) are scored by the plain scan.
@@ -443,38 +524,27 @@ impl TFIDFMatcher {
                 for ((fi, (list, products)), cursor) in
                     (0u32..).zip(&features).zip(cursors.iter_mut())
                 {
-                    // Most n-grams occur once per document, so a single weight is the usual case.
-                    let docs = list.docs;
-                    let mut pos = *cursor;
-                    if let [product] = products[..] {
-                        while let Some(&doc) = docs.get(pos) {
-                            if doc >= block_end {
-                                break;
-                            }
-                            let local = doc - block_start;
-                            let score = &mut scores[local as usize];
-                            if *score == 0.0 {
-                                first[local as usize] = fi;
-                                touched.push(local);
-                            }
-                            *score += product;
-                            pos += 1;
+                    let block = BlockRange {
+                        start: block_start,
+                        end: block_end,
+                        feature: fi,
+                    };
+                    let state = (&mut scores[..], &mut first[..], &mut *touched);
+                    // Most n-grams occur once per document, so a single weight is the usual case;
+                    // otherwise one loop per code width, so the width is not tested per posting.
+                    let pos = match (products.as_slice(), list.codes) {
+                        (&[product], _) => block.accumulate(list.docs, *cursor, state, |_| product),
+                        (_, CodeSlice::Narrow(codes)) => {
+                            block.accumulate(list.docs, *cursor, state, |pos| {
+                                products[usize::from(codes[pos])]
+                            })
                         }
-                    } else {
-                        while let Some(&doc) = docs.get(pos) {
-                            if doc >= block_end {
-                                break;
-                            }
-                            let local = doc - block_start;
-                            let score = &mut scores[local as usize];
-                            if *score == 0.0 {
-                                first[local as usize] = fi;
-                                touched.push(local);
-                            }
-                            *score += products[list.codes[pos] as usize];
-                            pos += 1;
+                        (_, CodeSlice::Wide(codes)) => {
+                            block.accumulate(list.docs, *cursor, state, |pos| {
+                                products[usize::from(codes[pos])]
+                            })
                         }
-                    }
+                    };
                     *cursor = pos;
                     any |= *cursor < list.docs.len();
                 }
@@ -587,12 +657,20 @@ impl TFIDFMatcher {
                 let Some(list) = self.postings.get(feature) else {
                     continue;
                 };
-                for (&doc, &code) in list.docs.iter().zip(list.codes) {
-                    let score = &mut scores[doc as usize];
-                    if *score == 0.0 {
-                        touched.push(doc);
-                    }
-                    *score += q_weight * list.values[code as usize];
+                macro_rules! accumulate {
+                    ($codes:expr) => {
+                        for (&doc, &code) in list.docs.iter().zip($codes) {
+                            let score = &mut scores[doc as usize];
+                            if *score == 0.0 {
+                                touched.push(doc);
+                            }
+                            *score += q_weight * list.values[usize::from(code)];
+                        }
+                    };
+                }
+                match list.codes {
+                    CodeSlice::Narrow(codes) => accumulate!(codes),
+                    CodeSlice::Wide(codes) => accumulate!(codes),
                 }
             }
 

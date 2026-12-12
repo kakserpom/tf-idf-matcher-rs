@@ -185,7 +185,7 @@ fn blocked_scorer_matches_scan() {
 /// TF-IDF matrix, transposed.
 #[test]
 fn postings_round_trip() {
-    let corpus = [
+    let names = [
         "ivan petrov",
         "petrov ivan",
         "aaa aaa aaa",
@@ -194,6 +194,21 @@ fn postings_round_trip() {
         "x",
         "",
     ];
+    // Runs of one letter give its n-gram a different count, so a different weight, in each
+    // document: more than 256 distinct weights, which takes the wide codes.
+    let runs: Vec<String> = (2..300).map(|k| "a".repeat(k)).collect();
+    let small: Vec<&str> = names.to_vec();
+    let large: Vec<&str> = names
+        .iter()
+        .copied()
+        .chain(runs.iter().map(String::as_str))
+        .collect();
+    for (corpus, wide) in [(small, false), (large, true)] {
+        postings_round_trip_on(&corpus, wide);
+    }
+}
+
+fn postings_round_trip_on(corpus: &[&str], wide: bool) {
     for n in [2, 3] {
         let processed: Vec<String> = corpus
             .iter()
@@ -207,14 +222,18 @@ fn postings_round_trip() {
                 expected[feature].push((u32::try_from(doc).unwrap(), weight.to_bits()));
             }
         }
-        let matcher = TFIDFMatcher::new(corpus, n).unwrap();
+        let matcher = TFIDFMatcher::new(corpus.iter().copied(), n).unwrap();
+        assert_eq!(
+            matches!(matcher.postings.codes, super::Codes::Wide(_)),
+            wide
+        );
         for (feature, expected) in expected.iter().enumerate() {
             let list = matcher.postings.get(feature).unwrap();
             let decoded: Vec<(u32, u64)> = list
                 .docs
                 .iter()
-                .zip(list.codes)
-                .map(|(&doc, &code)| (doc, list.values[code as usize].to_bits()))
+                .enumerate()
+                .map(|(pos, &doc)| (doc, list.values[list.codes.get(pos)].to_bits()))
                 .collect();
             assert_eq!(&decoded, expected, "n={n} feature={feature}");
         }
