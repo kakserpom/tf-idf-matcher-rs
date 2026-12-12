@@ -372,8 +372,91 @@ impl BlockRange {
     }
 }
 
+/// Documents per chunk of the blocked scorer's buckets (see `BlockScratch::chunks`).
+const BUCKET_CHUNK: usize = 1 << 12;
+
 /// Corpora up to this many documents (a 1 MiB score array) are scored by the plain scan.
 const SCAN_MAX_DOCS: usize = 1 << 17;
+
+/// The blocked scorer's buckets: per query feature, the documents it touched first, with their
+/// similarities, ascending.
+///
+/// A bucket is a run of chunks of [`BUCKET_CHUNK`] documents taken from a shared pool, rather
+/// than one growable pair of arrays of its own: which feature touches most documents first
+/// differs from query to query, so per-bucket arrays each end up sized for their own worst query,
+/// many times what any one query needs — and a thread keeps its scratch for life. The pool is
+/// bounded by the largest single query instead.
+#[derive(Default)]
+struct BucketPool {
+    buckets: Vec<PooledBucket>,
+    /// Empty chunks, each with room for `BUCKET_CHUNK` documents.
+    free: Vec<Bucket>,
+}
+
+/// One bucket of a [`BucketPool`]: its full chunks, in order, then the one being filled.
+#[derive(Default)]
+struct PooledBucket {
+    full: Vec<Bucket>,
+    /// The chunk being filled; without capacity until the bucket's first document.
+    last: Bucket,
+}
+
+impl BucketPool {
+    /// Make room for `n` (empty) buckets.
+    fn prepare(&mut self, n: usize) {
+        if self.buckets.len() < n {
+            self.buckets.resize_with(n, PooledBucket::default);
+        }
+    }
+
+    /// Append a document to bucket `bucket`.
+    #[inline]
+    fn push(&mut self, bucket: usize, doc: u32, sim: f64) {
+        let bucket = &mut self.buckets[bucket];
+        // Full, or not started: the only time the pool is involved.
+        if bucket.last.docs.len() == bucket.last.docs.capacity() {
+            Self::next_chunk(bucket, &mut self.free);
+        }
+        bucket.last.docs.push(doc);
+        bucket.last.sims.push(sim);
+    }
+
+    /// Give `bucket` an empty chunk to fill, filing the one it had (if any) as full. Kept out of
+    /// line: it runs once per `BUCKET_CHUNK` documents, and `push` is the scorer's inner loop.
+    #[cold]
+    #[inline(never)]
+    fn next_chunk(bucket: &mut PooledBucket, free: &mut Vec<Bucket>) {
+        let fresh = free.pop().unwrap_or_else(|| Bucket {
+            docs: Vec::with_capacity(BUCKET_CHUNK),
+            sims: Vec::with_capacity(BUCKET_CHUNK),
+        });
+        let filled = std::mem::replace(&mut bucket.last, fresh);
+        if filled.docs.capacity() != 0 {
+            bucket.full.push(filled);
+        }
+    }
+
+    /// The first `n` buckets' chunks, bucket by bucket.
+    fn chunks(&self, n: usize) -> impl Iterator<Item = &Bucket> {
+        self.buckets[..n]
+            .iter()
+            .flat_map(|bucket| bucket.full.iter().chain(std::iter::once(&bucket.last)))
+    }
+
+    /// Empty the first `n` buckets, returning their chunks to the pool.
+    fn reset(&mut self, n: usize) {
+        for bucket in &mut self.buckets[..n] {
+            let last = std::mem::take(&mut bucket.last);
+            for mut chunk in bucket.full.drain(..).chain(std::iter::once(last)) {
+                if chunk.docs.capacity() != 0 {
+                    chunk.docs.clear();
+                    chunk.sims.clear();
+                    self.free.push(chunk);
+                }
+            }
+        }
+    }
+}
 
 /// Per-thread scratch for the blocked scorer (see `TFIDFMatcher::top_k_matches`).
 #[derive(Default)]
@@ -384,8 +467,8 @@ struct BlockScratch {
     first: Vec<u32>,
     /// Block-local documents in first-touch order.
     touched: Vec<u32>,
-    /// Per query feature: the documents it touched first, with their similarities, ascending.
-    buckets: Vec<Bucket>,
+    /// Per query feature: the documents it touched first, with their similarities.
+    buckets: BucketPool,
     /// Per query feature: the position reached in its posting list, and the chunk it is in.
     cursors: Vec<(usize, usize)>,
 }
@@ -606,9 +689,7 @@ impl TFIDFMatcher {
             } = &mut *cell.borrow_mut();
             scores.resize(BLOCK as usize, 0.0);
             first.resize(BLOCK as usize, 0);
-            if buckets.len() < features.len() {
-                buckets.resize_with(features.len(), Bucket::default);
-            }
+            buckets.prepare(features.len());
             cursors.clear();
             cursors.resize(features.len(), (0, 0));
 
@@ -660,9 +741,7 @@ impl TFIDFMatcher {
                     let local_idx = local as usize;
                     let doc = block_start + local;
                     let sim = self.similarity(scores[local_idx], q_norm, doc as usize);
-                    let bucket = &mut buckets[first[local_idx] as usize];
-                    bucket.docs.push(doc);
-                    bucket.sims.push(sim);
+                    buckets.push(first[local_idx] as usize, doc, sim);
                     scores[local_idx] = 0.0;
                 }
                 touched.clear();
@@ -672,11 +751,8 @@ impl TFIDFMatcher {
                 block_start = block_end;
             }
 
-            let matches = self.select_top_k(&buckets[..features.len()], top_k);
-            for bucket in &mut buckets[..features.len()] {
-                bucket.docs.clear();
-                bucket.sims.clear();
-            }
+            let matches = self.select_top_k(buckets.chunks(features.len()), top_k);
+            buckets.reset(features.len());
             matches
         })
     }
@@ -695,7 +771,11 @@ impl TFIDFMatcher {
     /// Once the heap is full a document enters only if its similarity beats the heap's minimum,
     /// which never decreases; so runs of eight that cannot beat it are skipped with one vector
     /// comparison, and only possible entrants take the heap path.
-    fn select_top_k(&self, buckets: &[Bucket], top_k: usize) -> Vec<MatchEntry<'_>> {
+    fn select_top_k<'b>(
+        &self,
+        buckets: impl Iterator<Item = &'b Bucket>,
+        top_k: usize,
+    ) -> Vec<MatchEntry<'_>> {
         let mut heap: BinaryHeap<Scored> = BinaryHeap::with_capacity(top_k + 1);
         for Bucket { docs, sims } in buckets {
             let mut i = 0;
