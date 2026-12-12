@@ -234,7 +234,7 @@ impl Postings {
         let mut tables: Vec<Vec<f64>> = vec![Vec::new(); n_features];
         for (doc, row) in rows.iter().enumerate() {
             let doc = u32::try_from(doc).expect("corpus exceeds u32");
-            for &(id, count) in row {
+            for (id, count) in vectorizer::counts(row) {
                 let feature = id as usize;
                 let w = weight(id, count);
                 let table = &mut tables[feature];
@@ -516,14 +516,9 @@ impl TFIDFMatcher {
         haystack: Arc<[Box<str>]>,
         ngram_length: usize,
     ) -> Result<Self, MatcherError> {
-        use rayon::prelude::*;
-        let processed_haystack: Vec<String> = haystack
-            .par_iter()
-            .map(|s| Self::text_into_ngrams(s, ngram_length))
-            .collect();
-
-        let (fitted, rows, doc_freqs) = Vectorizer::fit_counts(&processed_haystack);
-        drop(processed_haystack);
+        let (fitted, rows, doc_freqs) = Vectorizer::fit_counts_with(haystack.len(), |i| {
+            Self::text_into_ngrams(&haystack[i], ngram_length)
+        });
         let n_docs = rows.len();
         // A posting's weight is its count times the feature's idf — the value `transform` stores —
         // so the norms and postings are built straight from the counts, with no matrix between.
@@ -535,8 +530,8 @@ impl TFIDFMatcher {
         let haystack_norm: Vec<f64> = rows
             .iter()
             .map(|row| {
-                row.iter()
-                    .map(|&(id, count)| {
+                vectorizer::counts(row)
+                    .map(|(id, count)| {
                         let x = weight(id, count);
                         x * x
                     })
@@ -546,8 +541,8 @@ impl TFIDFMatcher {
             .collect();
         let positive_weights = rows
             .iter()
-            .flat_map(|row| row.iter())
-            .all(|&(id, count)| weight(id, count) > 0.0);
+            .flat_map(|row| vectorizer::counts(row))
+            .all(|(id, count)| weight(id, count) > 0.0);
         let postings = Postings::from_rows(&rows, &doc_freqs, weight);
         drop(rows);
         Ok(Self {
