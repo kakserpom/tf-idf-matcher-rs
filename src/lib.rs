@@ -144,38 +144,61 @@ impl PostingList<'_> {
 }
 
 impl Postings {
-    fn new(lists: Vec<Vec<(u32, f64)>>) -> Self {
-        let total = lists.iter().map(Vec::len).sum();
-        let mut postings = Self {
-            offsets: Vec::with_capacity(lists.len() + 1),
-            docs: Vec::with_capacity(total),
-            codes: Vec::with_capacity(total),
-            value_offsets: Vec::with_capacity(lists.len() + 1),
-            values: Vec::new(),
-        };
-        postings.offsets.push(0);
-        postings.value_offsets.push(0);
-        for list in lists {
-            let first_value = postings.values.len();
-            for (doc, weight) in list {
-                // Distinct by bit pattern, so every weight is reproduced exactly.
-                let code = postings.values[first_value..]
-                    .iter()
-                    .position(|v| v.to_bits() == weight.to_bits())
-                    .unwrap_or_else(|| {
-                        postings.values.push(weight);
-                        postings.values.len() - 1 - first_value
-                    });
-                postings.docs.push(doc);
-                postings.codes.push(
-                    u16::try_from(code).expect("an n-gram with over 65,536 distinct weights"),
-                );
-            }
-            postings.offsets.push(postings.docs.len());
-            postings.value_offsets.push(postings.values.len());
+    /// The postings of documents given as rows of `(feature, count)`, ascending by feature, with
+    /// `doc_freqs[feature]` documents per feature and a posting's weight `weight(feature, count)`.
+    /// Equal to [`Self::new`] over the transposed weights: documents ascending within a feature,
+    /// and each feature's weight table in order of first appearance.
+    fn from_rows(
+        rows: &[vectorizer::CountRow],
+        doc_freqs: &[usize],
+        weight: impl Fn(u32, u32) -> f64,
+    ) -> Self {
+        let n_features = doc_freqs.len();
+        let mut offsets = Vec::with_capacity(n_features + 1);
+        offsets.push(0usize);
+        for &df in doc_freqs {
+            offsets.push(offsets.last().copied().unwrap_or(0) + df);
         }
-        postings.values.shrink_to_fit();
-        postings
+        let total = offsets[n_features];
+        let mut docs = vec![0u32; total];
+        let mut codes = vec![0u16; total];
+        let mut cursor: Vec<usize> = offsets[..n_features].to_vec();
+        let mut tables: Vec<Vec<f64>> = vec![Vec::new(); n_features];
+        for (doc, row) in rows.iter().enumerate() {
+            let doc = u32::try_from(doc).expect("corpus exceeds u32");
+            for &(id, count) in row {
+                let feature = id as usize;
+                let w = weight(id, count);
+                let table = &mut tables[feature];
+                // Distinct by bit pattern, so every weight is reproduced exactly.
+                let code = table
+                    .iter()
+                    .position(|v| v.to_bits() == w.to_bits())
+                    .unwrap_or_else(|| {
+                        table.push(w);
+                        table.len() - 1
+                    });
+                let at = cursor[feature];
+                docs[at] = doc;
+                codes[at] =
+                    u16::try_from(code).expect("an n-gram with over 65,536 distinct weights");
+                cursor[feature] += 1;
+            }
+        }
+        let mut value_offsets = Vec::with_capacity(n_features + 1);
+        value_offsets.push(0usize);
+        let mut values = Vec::with_capacity(tables.iter().map(Vec::len).sum());
+        for table in tables {
+            values.extend(table);
+            value_offsets.push(values.len());
+        }
+        Self {
+            offsets,
+            docs,
+            codes,
+            value_offsets,
+            values,
+        }
     }
 
     fn get(&self, feature: usize) -> Option<PostingList<'_>> {
@@ -316,20 +339,34 @@ impl TFIDFMatcher {
             .map(|s| Self::text_into_ngrams(s, ngram_length))
             .collect();
 
-        let (fitted, haystack_tfidf) = Vectorizer::fit_transform(&processed_haystack);
-        let haystack_norm = haystack_tfidf.normalize();
-
-        // Build the inverted index once from the doc-major TF-IDF matrix, then drop the matrix —
-        // the postings hold the same nonzeros, transposed, so memory is unchanged.
-        let n_docs = haystack_tfidf.rows();
-        let mut lists: Vec<Vec<(u32, f64)>> = vec![Vec::new(); haystack_tfidf.cols()];
-        for (doc, row) in haystack_tfidf.outer_iterator().enumerate() {
-            for (feature, &weight) in row.iter() {
-                lists[feature].push((u32::try_from(doc).expect("corpus exceeds u32"), weight));
-            }
-        }
-        let positive_weights = lists.iter().flatten().all(|&(_, w)| w > 0.0);
-        let postings = Postings::new(lists);
+        let (fitted, rows, doc_freqs) = Vectorizer::fit_counts(&processed_haystack);
+        drop(processed_haystack);
+        let n_docs = rows.len();
+        // A posting's weight is its count times the feature's idf — the value `transform` stores —
+        // so the norms and postings are built straight from the counts, with no matrix between.
+        let idf: Vec<f64> = doc_freqs
+            .iter()
+            .map(|&df| Vectorizer::idf(n_docs, df))
+            .collect();
+        let weight = |id: u32, count: u32| f64::from(count) * idf[id as usize];
+        let haystack_norm: Vec<f64> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&(id, count)| {
+                        let x = weight(id, count);
+                        x * x
+                    })
+                    .sum::<f64>()
+                    .sqrt()
+            })
+            .collect();
+        let positive_weights = rows
+            .iter()
+            .flat_map(|row| row.iter())
+            .all(|&(id, count)| weight(id, count) > 0.0);
+        let postings = Postings::from_rows(&rows, &doc_freqs, weight);
+        drop(rows);
         Ok(Self {
             haystack,
             fitted,
