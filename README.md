@@ -77,6 +77,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `TFIDFMatcher::new(haystack: Vec<String>, ngram_length: usize)`  
   Creates a new matcher from a list of strings, using n‑gram TF-IDF vectorization.
 
+- `TFIDFMatcher::from_shared(haystack: Arc<[Box<str>]>, ngram_length: usize)`  
+  Creates a matcher over a corpus already held by another matcher (`shared_haystack()`), without
+  copying it — e.g. bigram and trigram matchers over the same strings.
+
 - `find(&self, needle: &str, top_k: usize)`  
   Returns a `Needle` containing the top‑`k` matches for a single query.
 
