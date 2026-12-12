@@ -24,6 +24,9 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Smooth inverse document frequency, matching linfa's `TfIdfMethod::Smooth`.
 // Document counts and frequencies are small integers; f64 represents them exactly here.
+/// One document's distinct features, ascending, with their counts.
+pub(crate) type CountRow = Box<[(u32, u32)]>;
+
 #[allow(clippy::cast_precision_loss)]
 #[inline]
 fn smooth_idf(n: usize, df: usize) -> f64 {
@@ -66,11 +69,12 @@ impl Vectorizer {
     }
 
     /// Number of learned features (vocabulary size).
-    /// [`Self::fit`] followed by [`Self::transform`] of the same documents, with the same result,
-    /// computed in parallel: each document is normalized once (instead of once per pass) and its
-    /// counts are taken independently; only the vocabulary, whose ids follow first occurrence in
-    /// document order, is built sequentially.
-    pub(crate) fn fit_transform(docs: &[String]) -> (Self, CsMat<f64>) {
+    /// The vocabulary of `docs` (as [`Self::fit`] builds it) and, per document, its distinct
+    /// features in ascending order with their counts — the counts [`Self::transform`] weights by
+    /// the smoothed idf — plus each feature's document frequency. Computed in parallel: each
+    /// document is normalized once and counted independently; only the vocabulary, whose ids
+    /// follow first occurrence in document order, is built sequentially.
+    pub(crate) fn fit_counts(docs: &[String]) -> (Self, Vec<CountRow>, Vec<usize>) {
         use rayon::prelude::*;
         let normalized: Vec<String> = docs.par_iter().map(|d| normalize_document(d)).collect();
 
@@ -84,50 +88,56 @@ impl Vectorizer {
             }
         }
         let fitted = Self { vocabulary };
-        let n_features = fitted.n_features();
 
-        // Per document: its distinct features in ascending order with their counts — what
-        // `transform` produces from its dense counter.
-        let rows: Vec<(Vec<usize>, Vec<f64>)> = normalized
+        let rows: Vec<CountRow> = normalized
             .par_iter()
             .map(|doc| {
-                let mut ids: Vec<usize> = doc
+                let mut ids: Vec<u32> = doc
                     .split_whitespace()
-                    .filter_map(|token| fitted.vocabulary.get(token).copied())
+                    .filter_map(|token| fitted.vocabulary.get(token))
+                    .map(|&id| u32::try_from(id).expect("vocabulary exceeds u32"))
                     .collect();
                 ids.sort_unstable();
-                let mut indices = Vec::new();
-                let mut values = Vec::new();
+                let mut row: Vec<(u32, u32)> = Vec::new();
                 for id in ids {
-                    if indices.last() == Some(&id) {
-                        *values.last_mut().expect("parallel to indices") += 1.0;
-                    } else {
-                        indices.push(id);
-                        values.push(1.0);
+                    match row.last_mut() {
+                        Some((last, count)) if *last == id => *count += 1,
+                        _ => row.push((id, 1)),
                     }
                 }
-                (indices, values)
+                row.into_boxed_slice()
             })
             .collect();
-        let mut doc_freqs = vec![0usize; n_features];
-        for (indices, _) in &rows {
-            for &idx in indices {
-                doc_freqs[idx] += 1;
+        let mut doc_freqs = vec![0usize; fitted.n_features()];
+        for row in &rows {
+            for &(id, _) in row {
+                doc_freqs[id as usize] += 1;
             }
         }
+        (fitted, rows, doc_freqs)
+    }
+
+    /// The smoothed idf `transform` weights a count by, for `n_docs` documents and a feature in
+    /// `df` of them.
+    pub(crate) fn idf(n_docs: usize, df: usize) -> f64 {
+        smooth_idf(n_docs, df)
+    }
+
+    /// [`Self::fit`] followed by [`Self::transform`] of the same documents, built from
+    /// [`Self::fit_counts`] (the check that the two agree).
+    #[cfg(test)]
+    pub(crate) fn fit_transform(docs: &[String]) -> (Self, CsMat<f64>) {
+        let (fitted, rows, doc_freqs) = Self::fit_counts(docs);
+        let n_features = fitted.n_features();
         let n_docs = rows.len();
-        let rows: Vec<(Vec<usize>, Vec<f64>)> = rows
-            .into_par_iter()
-            .map(|(indices, mut values)| {
-                for (value, &col) in values.iter_mut().zip(&indices) {
-                    *value *= smooth_idf(n_docs, doc_freqs[col]);
-                }
-                (indices, values)
-            })
-            .collect();
         let mut matrix = CsMat::empty(CompressedStorage::CSR, n_features);
         matrix.reserve_outer_dim_exact(n_docs);
-        for (indices, values) in rows {
+        for row in rows {
+            let indices: Vec<usize> = row.iter().map(|&(id, _)| id as usize).collect();
+            let values: Vec<f64> = row
+                .iter()
+                .map(|&(id, count)| f64::from(count) * smooth_idf(n_docs, doc_freqs[id as usize]))
+                .collect();
             let row = CsVec::new(n_features, indices, values);
             matrix = matrix.append_outer_csvec(row.view());
         }
