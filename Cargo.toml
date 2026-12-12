@@ -1,6 +1,6 @@
 [package]
 name = "tf-idf-matcher"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 description = "Approximate string matching using n-gram TF-IDF vectorization and cosine similarity"
 license = "MIT"

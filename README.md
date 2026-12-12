@@ -81,6 +81,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   Creates a matcher over a corpus already held by another matcher (`shared_haystack()`), without
   copying it — e.g. bigram and trigram matchers over the same strings.
 
+- `discard_haystack(&mut self)`  
+  Drops the corpus strings, for callers that resolve matches by `haystack_idx` alone;
+  `MatchEntry::haystack` is empty afterwards.
+
 - `find(&self, needle: &str, top_k: usize)`  
   Returns a `Needle` containing the top‑`k` matches for a single query.
 
