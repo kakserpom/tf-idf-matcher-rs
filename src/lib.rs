@@ -351,9 +351,10 @@ impl BlockRange {
         self,
         docs: &[u16],
         mut pos: usize,
-        (scores, first, touched): (&mut [f64], &mut [u32], &mut Vec<u32>),
+        (scores, first, touched, n_touched): (&mut [f64], &mut [u32], &mut [u32], &mut usize),
         weight: impl Fn(usize) -> f64,
     ) -> usize {
+        let mut n = *n_touched;
         while let Some(&doc) = docs.get(pos) {
             let doc = u32::from(doc);
             if doc >= self.end {
@@ -361,13 +362,16 @@ impl BlockRange {
             }
             let local = doc - self.start;
             let score = &mut scores[local as usize];
-            if *score == 0.0 {
-                first[local as usize] = self.feature;
-                touched.push(local);
-            }
+            // Branch-free: whether a document is fresh is close to a coin toss.
+            let fresh = *score == 0.0;
+            let slot = &mut first[local as usize];
+            *slot = if fresh { self.feature } else { *slot };
+            touched[n] = local;
+            n += usize::from(fresh);
             *score += weight(pos);
             pos += 1;
         }
+        *n_touched = n;
         pos
     }
 }
@@ -471,6 +475,84 @@ struct BlockScratch {
     buckets: BucketPool,
     /// Per query feature: the position reached in its posting list, and the chunk it is in.
     cursors: Vec<(usize, usize)>,
+    /// Per query feature: what a document must exceed to be filed under it.
+    bounds: Bounds,
+}
+
+/// Per query feature, a similarity that a document filed under the feature must exceed to enter
+/// the selection's heap.
+///
+/// The selection reads the documents by first feature, then by document, and once its heap is
+/// full a document enters only by beating the heap's minimum — which is at least the `top_k`-th
+/// highest similarity among any documents read before it. The documents already filed under a
+/// feature, or under an earlier one, are read before a later document of that feature; so the
+/// `top_k`-th highest similarity among one such feature's documents is a bound a later document
+/// must beat, and one that does not would never enter the heap: leaving it out of its bucket
+/// changes nothing the selection does.
+#[derive(Default)]
+struct Bounds {
+    /// Per feature, the `top_k` highest similarities among the documents filed under it so far
+    /// (a min-heap).
+    best: Vec<BinaryHeap<Scored>>,
+    /// The bound itself; negative infinity while no bucket up to the feature's holds `top_k`.
+    sim: Vec<f64>,
+    /// The bound as a dot product per unit of document norm, slightly lowered: a score not
+    /// above `norm * dot[feature]` is certainly not above the bound as a similarity.
+    dot: Vec<f64>,
+}
+
+impl Bounds {
+    fn reset(&mut self, n: usize) {
+        if self.best.len() < n {
+            self.best.resize_with(n, BinaryHeap::new);
+        }
+        for heap in &mut self.best[..n] {
+            heap.clear();
+        }
+        self.sim.clear();
+        self.sim.resize(n, f64::NEG_INFINITY);
+        self.dot.clear();
+        self.dot.resize(n, f64::NEG_INFINITY);
+    }
+
+    /// Whether a document of norm `d_norm` whose dot product with the query is `score` is
+    /// certainly not above feature `feature`'s bound — told without the division a similarity
+    /// takes.
+    #[inline]
+    fn rules_out(&self, feature: usize, score: f64, d_norm: f64) -> bool {
+        score <= d_norm * self.dot[feature]
+    }
+
+    /// Note a document of similarity `sim` filed under `feature`, for a query of norm `q_norm`:
+    /// once the feature has `top_k` documents, the lowest of its `top_k` best is its bound.
+    fn filed(&mut self, feature: usize, sim: f64, top_k: usize, q_norm: f64) {
+        let heap = &mut self.best[feature];
+        if heap.len() < top_k {
+            heap.push(Scored { sim, idx: 0 });
+        } else if heap.peek().is_some_and(|min| sim > min.sim) {
+            heap.pop();
+            heap.push(Scored { sim, idx: 0 });
+        }
+        if heap.len() == top_k
+            && let Some(min) = heap.peek()
+            && min.sim > self.sim[feature]
+        {
+            self.sim[feature] = min.sim;
+            self.dot[feature] = min.sim * q_norm * (1.0 - 1e-9);
+        }
+    }
+
+    /// Carry each feature's bound over to the later features.
+    fn propagate(&mut self) {
+        let (mut sim, mut dot) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (s, d) in self.sim.iter_mut().zip(&mut self.dot) {
+            if *s > sim {
+                (sim, dot) = (*s, *d);
+            } else {
+                (*s, *d) = (sim, dot);
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -652,7 +734,8 @@ impl TFIDFMatcher {
     /// so every score is the same floating-point sum) in a block-local array; each document is
     /// filed under the feature that touched it first. The scan's first-touch order is exactly
     /// "by first feature, then by document", which is reading those buckets in feature order,
-    /// so the heap sees the same scores in the same order.
+    /// so the heap sees the same scores in the same order — less the documents that would not
+    /// have entered it (see [`Bounds`]), which are not filed at all.
     fn top_k_matches<'a>(
         &'a self,
         needle_v: CsVecView<f64>,
@@ -686,9 +769,15 @@ impl TFIDFMatcher {
                 touched,
                 buckets,
                 cursors,
+                bounds,
             } = &mut *cell.borrow_mut();
+            bounds.reset(features.len());
             scores.resize(BLOCK as usize, 0.0);
             first.resize(BLOCK as usize, 0);
+            // One spare slot: a posting of an already touched document is written (and not
+            // counted) past the last one.
+            touched.resize(BLOCK as usize + 1, 0);
+            let mut n_touched = 0usize;
             buckets.prepare(features.len());
             cursors.clear();
             cursors.resize(features.len(), (0, 0));
@@ -719,7 +808,12 @@ impl TFIDFMatcher {
                         end: block_end - base,
                         feature: fi,
                     };
-                    let state = (&mut scores[..], &mut first[..], &mut *touched);
+                    let state = (
+                        &mut scores[..],
+                        &mut first[..],
+                        &mut touched[..],
+                        &mut n_touched,
+                    );
                     // Most n-grams occur once per document, so a single weight is the usual case;
                     // otherwise one loop per code width, so the width is not tested per posting.
                     let pos = match (products.as_slice(), list.codes) {
@@ -735,16 +829,26 @@ impl TFIDFMatcher {
                     *cursor = (pos, chunk_index + usize::from(pos == chunk_end));
                     any |= pos < list.docs.len();
                 }
-                // The similarity is computed here, where the block's norms are read nearly in
-                // order, rather than in the bucket order of the selection below.
-                for &local in touched.iter() {
+                // File the block's documents under their first features — those that could enter
+                // the selection's heap, which nearly none can (see `Bounds`). The similarity is
+                // computed here, where the block's norms are read nearly in order, rather than
+                // in the bucket order of the selection below.
+                for &local in &touched[..n_touched] {
                     let local_idx = local as usize;
                     let doc = block_start + local;
-                    let sim = self.similarity(scores[local_idx], q_norm, doc as usize);
-                    buckets.push(first[local_idx] as usize, doc, sim);
-                    scores[local_idx] = 0.0;
+                    let score = std::mem::replace(&mut scores[local_idx], 0.0);
+                    let feature = first[local_idx] as usize;
+                    if bounds.rules_out(feature, score, self.haystack_norm[doc as usize]) {
+                        continue;
+                    }
+                    let sim = self.similarity(score, q_norm, doc as usize);
+                    if sim > bounds.sim[feature] {
+                        buckets.push(feature, doc, sim);
+                        bounds.filed(feature, sim, top_k, q_norm);
+                    }
                 }
-                touched.clear();
+                n_touched = 0;
+                bounds.propagate();
                 if !any {
                     break;
                 }
