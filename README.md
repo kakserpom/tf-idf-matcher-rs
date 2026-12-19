@@ -94,6 +94,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `features(&self, needle: &str)`  
   Returns the indices of active TF-IDF features for a given query.
 
+## Benchmarks
+
+`cargo bench --bench names` times top-k retrieval over a large corpus of personal names — a
+synthetic one of about a million documents by default — for names of the corpus slightly misspelt
+(`listed`) and for names that are not in it (`clean`). One iteration is the whole set of 200
+queries.
+
+```sh
+cargo bench --bench names -- --save-baseline before   # then, after a change:
+cargo bench --bench names -- --baseline before
+```
+
+| Variable | Meaning |
+|---|---|
+| `TFIDF_BENCH_DOCS` | size of the synthetic corpus (default 1,000,000) |
+| `TFIDF_BENCH_CORPUS` | a corpus of your own: a file with one document per line |
+| `TFIDF_BENCH_QUERIES` | queries of your own, one per line (else they are made from the corpus) |
+| `TFIDF_BENCH_BUILD` | also time building the matcher |
+
 ## Contributing
 
 Contributions, issues, and feature requests are welcome. Please open an issue or submit a pull request.
