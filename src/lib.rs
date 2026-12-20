@@ -104,6 +104,10 @@ pub struct TFIDFMatcher {
     /// Every posting weight is positive, so a document's running score is nonzero from its first
     /// posting on — the precondition of the blocked scorer (see `top_k_matches`).
     positive_weights: bool,
+    /// The cell bounds of the blocked scorer (see [`Cells`]), made of the postings at the first
+    /// search that can use them; `None` inside for a corpus they do not pay for.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    cells: std::sync::OnceLock<Option<Cells>>,
 }
 
 /// Per-thread scratch for the sparse score accumulator, reused across queries so scoring allocates
@@ -160,7 +164,6 @@ enum CodeSlice<'a> {
     Wide(&'a [u16]),
 }
 
-#[cfg(test)]
 impl CodeSlice<'_> {
     fn get(self, pos: usize) -> usize {
         match self {
@@ -332,17 +335,118 @@ impl Postings {
     }
 }
 
+/// Documents per cell of the [`Cells`], as a shift: 32.
+const CELL_BITS: u32 = 5;
+
+/// The cells of a block of the blocked scorer.
+const CELLS_PER_BLOCK: usize = (BLOCK >> CELL_BITS) as usize;
+
+/// The cell bounds are kept where a feature's cells are no more than this share of its postings,
+/// over the corpus: there the documents next to each other are alike (a sorted corpus of names),
+/// a cell's bound is near what its documents score, and reading the cells costs a third of
+/// reading the postings. In a corpus in no order nearly every posting is a cell of its own.
+const CELLS_MAX_SHARE: f64 = 0.4;
+
+/// Per feature, the cells — runs of 32 documents — it has postings in, each with the number of
+/// its postings there and the most one of them can add to a document's similarity: the greatest
+/// `weight / document norm` among them.
+///
+/// A document's similarity to a query is the sum over the query's features of
+/// `query weight / query norm * weight / document norm`; so the sum of
+/// `query weight / query norm * a cell's greatest` over the features is a bound on the
+/// similarity of every document of the cell. Where the bound is below what a document needs to
+/// be among the best `top_k` found so far, the cell's postings are not read at all.
+#[derive(Debug, Clone)]
+struct Cells {
+    /// `keys[offsets[f]..offsets[f + 1]]` (and the same range of `greatest`) are feature `f`'s
+    /// cells, in the order of its postings.
+    offsets: Vec<usize>,
+    /// For each chunk of [`Postings::chunks`]: where its cells begin in `keys`.
+    chunk_starts: Vec<u32>,
+    /// A cell's place in its chunk (`document's low bits >> CELL_BITS`) in the high bits, and
+    /// the number of the feature's postings in it, less one, in the low `CELL_BITS`.
+    keys: Vec<u16>,
+    /// Rounded up, so that the bound is one.
+    greatest: Vec<f32>,
+}
+
+impl Cells {
+    /// The cells of `postings` over documents of the norms `norms`; `None` where they are too
+    /// many to pay (see [`CELLS_MAX_SHARE`]).
+    fn build(postings: &Postings, norms: &[f64]) -> Option<Self> {
+        Self::build_within(postings, norms, CELLS_MAX_SHARE)
+    }
+
+    /// [`Self::build`], for cells up to the share `max_share` of the postings.
+    fn build_within(postings: &Postings, norms: &[f64], max_share: f64) -> Option<Self> {
+        let n_features = postings.offsets.len().checked_sub(1)?;
+        let mut offsets = Vec::with_capacity(n_features + 1);
+        offsets.push(0usize);
+        let mut chunk_starts = Vec::with_capacity(postings.chunks.len());
+        let mut keys: Vec<u16> = Vec::new();
+        let mut greatest: Vec<f32> = Vec::new();
+        for feature in 0..n_features {
+            let list = postings.get(feature)?;
+            for index in 0..list.chunks.len() {
+                chunk_starts.push(u32::try_from(keys.len()).ok()?);
+                let base = list.chunks[index].id << CHUNK_BITS;
+                // The cell being gathered: its place, its postings less one, its greatest.
+                let mut cell: Option<(u16, u16, f64)> = None;
+                let mut close = |cell: Option<(u16, u16, f64)>| {
+                    if let Some((place, more, most)) = cell {
+                        keys.push((place << CELL_BITS) | more);
+                        // Truncation intended: the nearest `f32`, then the next one up if that
+                        // is below.
+                        #[allow(clippy::cast_possible_truncation)]
+                        let mut rounded = most as f32;
+                        if f64::from(rounded) < most {
+                            rounded = f32::from_bits(rounded.to_bits() + 1);
+                        }
+                        greatest.push(rounded);
+                    }
+                };
+                for pos in list.chunk_range(index) {
+                    let low = list.docs[pos];
+                    let place = low >> CELL_BITS;
+                    let norm = norms[(base | u32::from(low)) as usize];
+                    let adds = if norm > 0.0 {
+                        list.values[list.codes.get(pos)] / norm
+                    } else {
+                        0.0
+                    };
+                    match &mut cell {
+                        Some((held, more, most)) if *held == place => {
+                            *more += 1;
+                            *most = most.max(adds);
+                        }
+                        _ => {
+                            close(cell.take());
+                            cell = Some((place, 0, adds));
+                        }
+                    }
+                }
+                close(cell);
+            }
+            offsets.push(keys.len());
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let pays = keys.len() as f64 <= max_share * postings.docs.len() as f64;
+        pays.then(|| {
+            keys.shrink_to_fit();
+            greatest.shrink_to_fit();
+            Self {
+                offsets,
+                chunk_starts,
+                keys,
+                greatest,
+            }
+        })
+    }
+}
+
 /// Documents per block of the blocked scorer: its block-local score array (64 KiB) stays in the L1
 /// data cache (a 256 KiB one, in L2, measured ~1% slower on a 2.2M-document corpus).
 const BLOCK: u32 = 1 << 13;
-
-/// The documents one query feature touched first, ascending, with their similarities — kept as
-/// two arrays so the selection can compare similarities eight at a time.
-#[derive(Default)]
-struct Bucket {
-    docs: Vec<u32>,
-    sims: Vec<f64>,
-}
 
 /// One query feature's pass over one block of the blocked scorer. A block lies within one chunk
 /// of the posting lists, and its bounds are relative to that chunk, like the stored documents.
@@ -385,90 +489,158 @@ impl BlockRange {
     }
 }
 
-/// Documents per chunk of the blocked scorer's buckets (see `BlockScratch::chunks`).
-const BUCKET_CHUNK: usize = 1 << 12;
+/// A feature's cells in one block, and which of the block's cells are to be read.
+#[derive(Clone, Copy)]
+struct LiveCells<'a> {
+    /// The feature's cells in the block (see [`Cells::keys`]).
+    keys: &'a [u16],
+    /// The place in its chunk of the block's first cell.
+    first: u16,
+    /// Per cell of the block: whether a document of it can be among the best.
+    live: &'a [bool],
+}
+
+impl LiveCells<'_> {
+    /// [`BlockRange::accumulate`] over the postings of the live cells alone: `docs` from `pos`
+    /// on are the feature's postings in the block, cell after cell.
+    #[inline]
+    fn accumulate(
+        self,
+        docs: &[u16],
+        mut pos: usize,
+        block: BlockRange,
+        (scores, touched, n_touched): (&mut [f64], &mut [u32], &mut usize),
+        weight: impl Fn(usize) -> f64,
+    ) {
+        for &key in self.keys {
+            let postings = usize::from(key & ((1 << CELL_BITS) - 1)) + 1;
+            if self.live[usize::from((key >> CELL_BITS) - self.first)] {
+                block.accumulate(
+                    &docs[..pos + postings],
+                    pos,
+                    (&mut *scores, &mut *touched, &mut *n_touched),
+                    &weight,
+                );
+            }
+            pos += postings;
+        }
+    }
+}
 
 /// Corpora up to this many documents (a 256 KiB score array) are scored by the plain scan. On a
 /// corpus of names the two scorers take the same time at about 28,000 documents; at 100,000 the
 /// blocked one takes half the scan's.
 const SCAN_MAX_DOCS: usize = 1 << 15;
 
-/// The blocked scorer's buckets: per query feature, the documents it touched first, with their
-/// similarities, ascending.
-///
-/// A bucket is a run of chunks of [`BUCKET_CHUNK`] documents taken from a shared pool, rather
-/// than one growable pair of arrays of its own: which feature touches most documents first
-/// differs from query to query, so per-bucket arrays each end up sized for their own worst query,
-/// many times what any one query needs — and a thread keeps its scratch for life. The pool is
-/// bounded by the largest single query instead.
-#[derive(Default)]
-struct BucketPool {
-    buckets: Vec<PooledBucket>,
-    /// Empty chunks, each with room for `BUCKET_CHUNK` documents.
-    free: Vec<Bucket>,
+/// One feature of a query, for the blocked scorer.
+struct QueryFeature<'a> {
+    list: PostingList<'a>,
+    /// See [`PostingList::products`].
+    products: Vec<f64>,
+    /// What the feature adds to a similarity per unit of a posting's `weight / document norm`:
+    /// the query's weight for it over the query's norm.
+    per_unit: f64,
+    /// Where the feature's chunks begin in [`Postings::chunks`] (and [`Cells::chunk_starts`]).
+    chunk_base: usize,
+    /// The feature's cells in [`Cells::keys`]; empty without cell bounds.
+    cells: std::ops::Range<usize>,
 }
 
-/// One bucket of a [`BucketPool`]: its full chunks, in order, then the one being filled.
-#[derive(Default)]
-struct PooledBucket {
-    full: Vec<Bucket>,
-    /// The chunk being filled; without capacity until the bucket's first document.
-    last: Bucket,
-}
-
-impl BucketPool {
-    /// Make room for `n` (empty) buckets.
-    fn prepare(&mut self, n: usize) {
-        if self.buckets.len() < n {
-            self.buckets.resize_with(n, PooledBucket::default);
-        }
-    }
-
-    /// Append a document to bucket `bucket`.
+impl QueryFeature<'_> {
+    /// Adds the feature's postings in a block to the block's scores: `docs` are its documents
+    /// up to the end of the block's chunk, `pos` the first of the block. With `by_cells` —
+    /// the feature's cells in the block, the number of its postings there, and whether none
+    /// of the block's cells is read — only the postings of the cells that are read. Returns
+    /// the position of the first posting past the block.
     #[inline]
-    fn push(&mut self, bucket: usize, doc: u32, sim: f64) {
-        let bucket = &mut self.buckets[bucket];
-        // Full, or not started: the only time the pool is involved.
-        if bucket.last.docs.len() == bucket.last.docs.capacity() {
-            Self::next_chunk(bucket, &mut self.free);
-        }
-        bucket.last.docs.push(doc);
-        bucket.last.sims.push(sim);
-    }
-
-    /// Give `bucket` an empty chunk to fill, filing the one it had (if any) as full. Kept out of
-    /// line: it runs once per `BUCKET_CHUNK` documents, and `push` is the scorer's inner loop.
-    #[cold]
-    #[inline(never)]
-    fn next_chunk(bucket: &mut PooledBucket, free: &mut Vec<Bucket>) {
-        let fresh = free.pop().unwrap_or_else(|| Bucket {
-            docs: Vec::with_capacity(BUCKET_CHUNK),
-            sims: Vec::with_capacity(BUCKET_CHUNK),
-        });
-        let filled = std::mem::replace(&mut bucket.last, fresh);
-        if filled.docs.capacity() != 0 {
-            bucket.full.push(filled);
-        }
-    }
-
-    /// The first `n` buckets' chunks, bucket by bucket.
-    fn chunks(&self, n: usize) -> impl Iterator<Item = &Bucket> {
-        self.buckets[..n]
-            .iter()
-            .flat_map(|bucket| bucket.full.iter().chain(std::iter::once(&bucket.last)))
-    }
-
-    /// Empty the first `n` buckets, returning their chunks to the pool.
-    fn reset(&mut self, n: usize) {
-        for bucket in &mut self.buckets[..n] {
-            let last = std::mem::take(&mut bucket.last);
-            for mut chunk in bucket.full.drain(..).chain(std::iter::once(last)) {
-                if chunk.docs.capacity() != 0 {
-                    chunk.docs.clear();
-                    chunk.sims.clear();
-                    self.free.push(chunk);
+    fn accumulate(
+        &self,
+        docs: &[u16],
+        pos: usize,
+        block: BlockRange,
+        state: (&mut [f64], &mut [u32], &mut usize),
+        by_cells: Option<(LiveCells<'_>, usize, bool)>,
+    ) -> usize {
+        let products = &self.products;
+        // Most n-grams occur once per document, so a single weight is the usual case; otherwise
+        // one loop per code width, so the width is not tested per posting.
+        match by_cells {
+            Some((_, postings, true)) => pos + postings,
+            Some((cells, postings, false)) => {
+                match (products.as_slice(), self.list.codes) {
+                    (&[product], _) => cells.accumulate(docs, pos, block, state, |_| product),
+                    (_, CodeSlice::Narrow(codes)) => {
+                        cells.accumulate(docs, pos, block, state, |pos| {
+                            products[usize::from(codes[pos])]
+                        });
+                    }
+                    (_, CodeSlice::Wide(codes)) => {
+                        cells.accumulate(docs, pos, block, state, |pos| {
+                            products[usize::from(codes[pos])]
+                        });
+                    }
                 }
+                pos + postings
             }
+            None => match (products.as_slice(), self.list.codes) {
+                (&[product], _) => block.accumulate(docs, pos, state, |_| product),
+                (_, CodeSlice::Narrow(codes)) => {
+                    block.accumulate(docs, pos, state, |pos| products[usize::from(codes[pos])])
+                }
+                (_, CodeSlice::Wide(codes)) => {
+                    block.accumulate(docs, pos, state, |pos| products[usize::from(codes[pos])])
+                }
+            },
+        }
+    }
+}
+
+impl Cells {
+    /// The bounds of the cells of one block — of the chunk `chunk`, its first cell at the place
+    /// `first_cell` there — into `cell_bounds`: for each feature, its cells in the block are
+    /// read from where it stands (`cell_cursors`), and their range and the number of its
+    /// postings in them noted in `spans`.
+    fn bound_block(
+        &self,
+        features: &[QueryFeature<'_>],
+        cursors: &[(usize, usize)],
+        (cell_cursors, spans): (&mut [usize], &mut [(usize, usize, usize)]),
+        cell_bounds: &mut [f64],
+        (chunk, first_cell): (u32, u16),
+    ) {
+        cell_bounds.fill(0.0);
+        let first_cell = usize::from(first_cell);
+        let end_cell = first_cell + CELLS_PER_BLOCK;
+        for ((feature, cursor), (at, span)) in features
+            .iter()
+            .zip(cursors)
+            .zip(cell_cursors.iter_mut().zip(spans.iter_mut()))
+        {
+            let (_, chunk_index) = *cursor;
+            *span = (*at, *at, 0);
+            let chunks = feature.list.chunks;
+            if chunks.get(chunk_index).is_none_or(|c| c.id != chunk) {
+                continue;
+            }
+            // The feature's cells in this chunk end where the next chunk's begin.
+            let chunk_end = if chunk_index + 1 < chunks.len() {
+                self.chunk_starts[feature.chunk_base + chunk_index + 1] as usize
+            } else {
+                feature.cells.end
+            };
+            let mut postings = 0usize;
+            while *at < chunk_end {
+                let key = self.keys[*at];
+                let place = usize::from(key >> CELL_BITS);
+                if place >= end_cell {
+                    break;
+                }
+                cell_bounds[place - first_cell] += feature.per_unit * f64::from(self.greatest[*at]);
+                postings += usize::from(key & ((1 << CELL_BITS) - 1)) + 1;
+                *at += 1;
+            }
+            span.1 = *at;
+            span.2 = postings;
         }
     }
 }
@@ -478,92 +650,97 @@ impl BucketPool {
 struct BlockScratch {
     /// Block-local running scores.
     scores: Vec<f64>,
-    /// Block-local documents in first-touch order: the features take their turns at a block, so
-    /// those a feature touched first are a run of it (see `runs`).
+    /// The block's documents with a score, in the order they were first given one.
     touched: Vec<u32>,
-    /// Per query feature: where the run of documents it touched first ends in `touched`.
-    runs: Vec<usize>,
-    /// Per query feature: the documents it touched first, with their similarities.
-    buckets: BucketPool,
     /// Per query feature: the position reached in its posting list, and the chunk it is in.
     cursors: Vec<(usize, usize)>,
-    /// Per query feature: what a document must exceed to be filed under it.
-    bounds: Bounds,
+    /// With the cell bounds — per query feature: the cell reached in its cells, and its cells
+    /// and postings in the block at hand.
+    cell_cursors: Vec<usize>,
+    spans: Vec<(usize, usize, usize)>,
+    /// Per cell of the block at hand: the bound on its documents' similarity, and whether it
+    /// is read.
+    cell_bounds: Vec<f64>,
+    live: Vec<bool>,
 }
 
-/// Per query feature, a similarity that a document filed under the feature must exceed to enter
-/// the selection's heap.
-///
-/// The selection reads the documents by first feature, then by document, and once its heap is
-/// full a document enters only by beating the heap's minimum — which is at least the `top_k`-th
-/// highest similarity among any documents read before it. The documents already filed under a
-/// feature, or under an earlier one, are read before a later document of that feature; so the
-/// `top_k`-th highest similarity among one such feature's documents is a bound a later document
-/// must beat, and one that does not would never enter the heap: leaving it out of its bucket
-/// changes nothing the selection does.
-#[derive(Default)]
-struct Bounds {
-    /// Per feature, the `top_k` highest similarities among the documents filed under it so far
-    /// (a min-heap).
-    best: Vec<BinaryHeap<Scored>>,
-    /// The bound itself; negative infinity while no bucket up to the feature's holds `top_k`.
-    sim: Vec<f64>,
-    /// The bound as a dot product per unit of document norm, slightly lowered: a score not
-    /// above `norm * dot[feature]` is certainly not above the bound as a similarity.
-    dot: Vec<f64>,
+impl BlockScratch {
+    /// Ready for a query of the `features`.
+    fn prepare(&mut self, features: &[QueryFeature<'_>]) {
+        self.scores.resize(BLOCK as usize, 0.0);
+        // One spare slot: a posting of an already touched document is written (and not
+        // counted) past the last one.
+        self.touched.resize(BLOCK as usize + 1, 0);
+        self.cursors.clear();
+        self.cursors.resize(features.len(), (0, 0));
+        self.cell_cursors.clear();
+        self.cell_cursors
+            .extend(features.iter().map(|feature| feature.cells.start));
+        self.spans.clear();
+        self.spans.resize(features.len(), (0, 0, 0));
+        self.cell_bounds.clear();
+        self.cell_bounds.resize(CELLS_PER_BLOCK, 0.0);
+        self.live.clear();
+        self.live.resize(CELLS_PER_BLOCK, true);
+    }
 }
 
-impl Bounds {
-    fn reset(&mut self, n: usize) {
-        if self.best.len() < n {
-            self.best.resize_with(n, BinaryHeap::new);
+/// Marks the cells of a block that are read: those whose bound is not below `floor`. Returns
+/// whether all are, and whether none with a posting is.
+fn mark_live(live: &mut [bool], cell_bounds: &[f64], floor: f64) -> (bool, bool) {
+    let (mut all, mut none) = (true, true);
+    for (live, &bound) in live.iter_mut().zip(cell_bounds) {
+        *live = bound * (1.0 + 1e-6) + 1e-9 >= floor;
+        all &= *live;
+        none &= !*live || bound == 0.0;
+    }
+    (all, none)
+}
+
+/// The best `top_k` documents of those offered, whatever the order they are offered in: by
+/// similarity, and of two of the same similarity the one of the lower index.
+struct Top {
+    /// The worst of the kept on top.
+    heap: BinaryHeap<Scored>,
+    top_k: usize,
+}
+
+impl Top {
+    fn new(top_k: usize) -> Self {
+        Self {
+            heap: BinaryHeap::with_capacity(top_k + 1),
+            top_k,
         }
-        for heap in &mut self.best[..n] {
-            heap.clear();
-        }
-        self.sim.clear();
-        self.sim.resize(n, f64::NEG_INFINITY);
-        self.dot.clear();
-        self.dot.resize(n, f64::NEG_INFINITY);
     }
 
-    /// Whether a document of norm `d_norm` whose dot product with the query is `score` is
-    /// certainly not above feature `feature`'s bound — told without the division a similarity
-    /// takes.
+    /// Whether the document was taken in.
     #[inline]
-    fn rules_out(&self, feature: usize, score: f64, d_norm: f64) -> bool {
-        score <= d_norm * self.dot[feature]
-    }
-
-    /// Note a document of similarity `sim` filed under `feature`, for a query of norm `q_norm`:
-    /// once the feature has `top_k` documents, the lowest of its `top_k` best is its bound.
-    fn filed(&mut self, feature: usize, sim: f64, top_k: usize, q_norm: f64) {
-        let heap = &mut self.best[feature];
-        if heap.len() < top_k {
-            heap.push(Scored { sim, idx: 0 });
-        } else if heap.peek().is_some_and(|min| sim > min.sim) {
-            heap.pop();
-            heap.push(Scored { sim, idx: 0 });
-        }
-        if heap.len() == top_k
-            && let Some(min) = heap.peek()
-            && min.sim > self.sim[feature]
-        {
-            self.sim[feature] = min.sim;
-            self.dot[feature] = min.sim * q_norm * (1.0 - 1e-9);
+    fn offer(&mut self, sim: f64, idx: usize) -> bool {
+        let offered = Scored { sim, idx };
+        if self.heap.len() < self.top_k {
+            self.heap.push(offered);
+            true
+        } else if self.heap.peek().is_some_and(|worst| offered < *worst) {
+            self.heap.pop();
+            self.heap.push(offered);
+            true
+        } else {
+            false
         }
     }
 
-    /// Carry each feature's bound over to the later features.
-    fn propagate(&mut self) {
-        let (mut sim, mut dot) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (s, d) in self.sim.iter_mut().zip(&mut self.dot) {
-            if *s > sim {
-                (sim, dot) = (*s, *d);
-            } else {
-                (*s, *d) = (sim, dot);
-            }
+    /// The similarity below which no document can be taken in any more; negative infinity
+    /// while fewer than `top_k` are held.
+    fn floor(&self) -> f64 {
+        match self.heap.peek() {
+            Some(worst) if self.heap.len() == self.top_k => worst.sim,
+            _ => f64::NEG_INFINITY,
         }
+    }
+
+    /// The kept, best first.
+    fn into_sorted(self) -> Vec<Scored> {
+        self.heap.into_sorted_vec()
     }
 }
 
@@ -587,9 +764,14 @@ struct Scored {
 impl Eq for Scored {}
 
 impl Ord for Scored {
+    /// The better is the lesser: of the higher similarity, or of the same and the lower index.
+    /// So a max-heap has its worst on top, and an ascending sort puts the best first.
     fn cmp(&self, other: &Self) -> Ordering {
-        // Reversed comparison for min-heap behavior
-        other.sim.partial_cmp(&self.sim).unwrap_or(Equal)
+        other
+            .sim
+            .partial_cmp(&self.sim)
+            .unwrap_or(Equal)
+            .then_with(|| self.idx.cmp(&other.idx))
     }
 }
 
@@ -730,24 +912,23 @@ impl TFIDFMatcher {
             n_docs,
             ngram_length,
             positive_weights,
+            cells: std::sync::OnceLock::new(),
         })
     }
 
     /// Score a query's sparse TF-IDF vector against the corpus via the inverted index and return the
-    /// top-`top_k` `(document, cosine similarity)` matches, highest first. Only documents sharing a
-    /// feature with the query are visited; the per-thread accumulator is reset in place afterwards.
-    /// Top-k by cosine similarity. Same result as [`Self::top_k_matches_scan`], computed in
+    /// top-`top_k` `(document, cosine similarity)` matches, highest first; of two documents of
+    /// the same similarity, the one of the lower index first. Only documents sharing a feature
+    /// with the query are visited. Same result as [`Self::top_k_matches_scan`], computed in
     /// cache-sized blocks of documents.
     ///
     /// The scan accumulates each query feature's postings into a corpus-wide score array — a
-    /// cache miss per posting on a large corpus — then streams the touched documents, in
-    /// first-touch order, through a size-`top_k` heap whose tie-breaking depends on that order.
-    /// Here each block of documents is scored over all the features (in the same feature order,
-    /// so every score is the same floating-point sum) in a block-local array; each document is
-    /// filed under the feature that touched it first. The scan's first-touch order is exactly
-    /// "by first feature, then by document", which is reading those buckets in feature order,
-    /// so the heap sees the same scores in the same order — less the documents that would not
-    /// have entered it (see [`Bounds`]), which are not filed at all.
+    /// cache miss per posting on a large corpus. Here each block of documents is scored over
+    /// all the features (in the same feature order, so every score is the same floating-point
+    /// sum) in a block-local array, and its documents offered to the selection at once. So the
+    /// selection's floor is known while the later blocks are scored: a document whose score
+    /// cannot reach it is passed over without the division a similarity takes, and a cell of
+    /// documents none of which can (see [`Cells`]) is not read at all.
     fn top_k_matches<'a>(
         &'a self,
         needle_v: CsVecView<f64>,
@@ -757,8 +938,8 @@ impl TFIDFMatcher {
         if top_k == 0 || q_norm == 0.0 {
             return Vec::new();
         }
-        // A zero or negative weight could bring a running score back to 0.0, which the scan
-        // would read as a fresh touch; keep its exact behaviour for such corpora and queries.
+        // A zero or negative weight could bring a running score back to 0.0, which reads as a
+        // fresh touch; such corpora and queries are left to the scan.
         // A small corpus's score array fits in cache, where the plain scan is cheaper.
         if self.n_docs <= SCAN_MAX_DOCS
             || !self.positive_weights
@@ -766,34 +947,40 @@ impl TFIDFMatcher {
         {
             return self.top_k_matches_scan(needle_v, q_norm, top_k);
         }
-        let features: Vec<(PostingList<'_>, Vec<f64>)> = needle_v
-            .iter()
-            .filter_map(|(feature, &q_weight)| {
-                let list = self.postings.get(feature)?;
-                let products = list.products(q_weight);
-                Some((list, products))
-            })
-            .collect();
+        self.top_k_matches_blocked(needle_v, q_norm, top_k)
+    }
+
+    /// [`Self::top_k_matches`] for a corpus and a query of positive weights.
+    fn top_k_matches_blocked<'a>(
+        &'a self,
+        needle_v: CsVecView<f64>,
+        q_norm: f64,
+        top_k: usize,
+    ) -> Vec<MatchEntry<'a>> {
+        let cells = self
+            .cells
+            .get_or_init(|| Cells::build(&self.postings, &self.haystack_norm))
+            .as_ref();
+        let features = self.query_features(needle_v, q_norm, cells);
+        let mut top = Top::new(top_k);
         BLOCK_SCRATCH.with(|cell| {
+            let scratch = &mut *cell.borrow_mut();
+            scratch.prepare(&features);
             let BlockScratch {
                 scores,
                 touched,
-                runs,
-                buckets,
                 cursors,
-                bounds,
-            } = &mut *cell.borrow_mut();
-            bounds.reset(features.len());
-            scores.resize(BLOCK as usize, 0.0);
-            runs.clear();
-            runs.resize(features.len(), 0);
-            // One spare slot: a posting of an already touched document is written (and not
-            // counted) past the last one.
-            touched.resize(BLOCK as usize + 1, 0);
+                cell_cursors,
+                spans,
+                cell_bounds,
+                live,
+            } = scratch;
             let mut n_touched = 0usize;
-            buckets.prepare(features.len());
-            cursors.clear();
-            cursors.resize(features.len(), (0, 0));
+            // The selection's floor, and the same as a dot product per unit of document norm,
+            // slightly lowered: a score not above `norm * floor_dot` is certainly below the
+            // floor as a similarity.
+            let mut floor = f64::NEG_INFINITY;
+            let mut floor_dot = f64::NEG_INFINITY;
 
             // Document ids are `u32` (checked at construction), so the block bounds are too.
             let n_docs = u32::try_from(self.n_docs).expect("corpus exceeds u32");
@@ -804,72 +991,121 @@ impl TFIDFMatcher {
                 // A block is within one chunk (`BLOCK` divides the chunk size).
                 let chunk = block_start >> CHUNK_BITS;
                 let base = chunk << CHUNK_BITS;
-                for (((list, products), cursor), run_end) in
-                    features.iter().zip(cursors.iter_mut()).zip(runs.iter_mut())
+                let block = BlockRange {
+                    start: block_start - base,
+                    end: block_end - base,
+                };
+                // The cells of the block that are read: all of them, unless the cell bounds
+                // tell that the documents of some are below the floor.
+                // Truncation intended: a cell's place in its chunk is 11 bits.
+                #[allow(clippy::cast_possible_truncation)]
+                let first_cell = (block.start >> CELL_BITS) as u16;
+                let mut all_live = true;
+                let mut none_live = false;
+                if let Some(cells) = cells {
+                    cells.bound_block(
+                        &features,
+                        cursors,
+                        (cell_cursors, spans),
+                        cell_bounds,
+                        (chunk, first_cell),
+                    );
+                    // A document below the floor is in no selection, whichever documents are
+                    // read after it; so a cell whose bound is below the floor — by a margin:
+                    // the bound is a sum made in another order than a similarity — is not read.
+                    if floor > f64::NEG_INFINITY {
+                        (all_live, none_live) = mark_live(live, cell_bounds, floor);
+                    }
+                }
+                for ((feature, cursor), span) in
+                    features.iter().zip(cursors.iter_mut()).zip(spans.iter())
                 {
+                    let list = &feature.list;
                     let (pos, chunk_index) = *cursor;
                     // The list's earlier chunks are consumed by now, so its current one is this
                     // block's or a later one.
                     if list.chunks.get(chunk_index).is_none_or(|c| c.id != chunk) {
                         any |= chunk_index < list.chunks.len();
-                        *run_end = n_touched;
                         continue;
                     }
                     let chunk_end = list.chunk_range(chunk_index).end;
                     let docs = &list.docs[..chunk_end];
-                    let block = BlockRange {
-                        start: block_start - base,
-                        end: block_end - base,
-                    };
                     let state = (&mut scores[..], &mut touched[..], &mut n_touched);
-                    // Most n-grams occur once per document, so a single weight is the usual case;
-                    // otherwise one loop per code width, so the width is not tested per posting.
-                    let pos = match (products.as_slice(), list.codes) {
-                        (&[product], _) => block.accumulate(docs, pos, state, |_| product),
-                        (_, CodeSlice::Narrow(codes)) => {
-                            block.accumulate(docs, pos, state, |pos| {
-                                products[usize::from(codes[pos])]
-                            })
-                        }
-                        (_, CodeSlice::Wide(codes)) => block
-                            .accumulate(docs, pos, state, |pos| products[usize::from(codes[pos])]),
-                    };
+                    // With cells that are not read, the feature's postings in the block are
+                    // taken cell by cell.
+                    let by_cells = cells.filter(|_| !all_live).map(|cells| {
+                        (
+                            LiveCells {
+                                keys: &cells.keys[span.0..span.1],
+                                first: first_cell,
+                                live: &live[..],
+                            },
+                            span.2,
+                            none_live,
+                        )
+                    });
+                    let pos = feature.accumulate(docs, pos, block, state, by_cells);
                     *cursor = (pos, chunk_index + usize::from(pos == chunk_end));
                     any |= pos < list.docs.len();
-                    *run_end = n_touched;
                 }
-                // File the block's documents under their first features — those that could enter
-                // the selection's heap, which nearly none can (see `Bounds`). The similarity is
-                // computed here, where the block's norms are read nearly in order, rather than
-                // in the bucket order of the selection below.
-                let mut run_start = 0usize;
-                for (feature, &run_end) in runs.iter().enumerate() {
-                    for &local in &touched[run_start..run_end] {
-                        let doc = block_start + local;
-                        let score = std::mem::replace(&mut scores[local as usize], 0.0);
-                        if bounds.rules_out(feature, score, self.haystack_norm[doc as usize]) {
-                            continue;
-                        }
-                        let sim = self.similarity(score, q_norm, doc as usize);
-                        if sim > bounds.sim[feature] {
-                            buckets.push(feature, doc, sim);
-                            bounds.filed(feature, sim, top_k, q_norm);
-                        }
+                // Offer the block's documents to the selection — those that can be taken in,
+                // which nearly none can once it holds `top_k`.
+                for &local in &touched[..n_touched] {
+                    let doc = (block_start + local) as usize;
+                    let score = std::mem::replace(&mut scores[local as usize], 0.0);
+                    if score <= self.haystack_norm[doc] * floor_dot {
+                        continue;
                     }
-                    run_start = run_end;
+                    if top.offer(self.similarity(score, q_norm, doc), doc) {
+                        floor = top.floor();
+                        floor_dot = floor * q_norm * (1.0 - 1e-9);
+                    }
                 }
                 n_touched = 0;
-                bounds.propagate();
                 if !any {
                     break;
                 }
                 block_start = block_end;
             }
+        });
+        self.matches_of(top)
+    }
 
-            let matches = self.select_top_k(buckets.chunks(features.len()), top_k);
-            buckets.reset(features.len());
-            matches
-        })
+    /// The features of a query the corpus has, for the blocked scorer.
+    fn query_features(
+        &self,
+        needle_v: CsVecView<f64>,
+        q_norm: f64,
+        cells: Option<&Cells>,
+    ) -> Vec<QueryFeature<'_>> {
+        needle_v
+            .iter()
+            .filter_map(|(feature, &q_weight)| {
+                let list = self.postings.get(feature)?;
+                let products = list.products(q_weight);
+                Some(QueryFeature {
+                    list,
+                    products,
+                    per_unit: q_weight / q_norm,
+                    chunk_base: self.postings.chunk_offsets[feature],
+                    cells: cells.map_or(0..0, |cells| {
+                        cells.offsets[feature]..cells.offsets[feature + 1]
+                    }),
+                })
+            })
+            .collect()
+    }
+
+    /// The selection as matches, best first.
+    fn matches_of(&self, top: Top) -> Vec<MatchEntry<'_>> {
+        top.into_sorted()
+            .into_iter()
+            .map(|scored| MatchEntry {
+                haystack: self.haystack.get(scored.idx).map_or("", |s| s),
+                haystack_idx: scored.idx,
+                confidence: round_confidence(scored.sim),
+            })
+            .collect()
     }
 
     /// The cosine similarity of document `d` with dot product `score` against a query of norm
@@ -880,64 +1116,8 @@ impl TFIDFMatcher {
         if denom == 0.0 { 0.0 } else { score / denom }
     }
 
-    /// The streaming top-k over the buckets' documents in first-touch order (bucket by bucket):
-    /// the scan's heap, fed the same similarities in the same order.
-    ///
-    /// Once the heap is full a document enters only if its similarity beats the heap's minimum,
-    /// which never decreases; so runs of eight that cannot beat it are skipped with one vector
-    /// comparison, and only possible entrants take the heap path.
-    fn select_top_k<'b>(
-        &self,
-        buckets: impl Iterator<Item = &'b Bucket>,
-        top_k: usize,
-    ) -> Vec<MatchEntry<'_>> {
-        let mut heap: BinaryHeap<Scored> = BinaryHeap::with_capacity(top_k + 1);
-        for Bucket { docs, sims } in buckets {
-            let mut i = 0;
-            while i < sims.len() {
-                if heap.len() < top_k {
-                    heap.push(Scored {
-                        sim: sims[i],
-                        idx: docs[i] as usize,
-                    });
-                    i += 1;
-                    continue;
-                }
-                let Some(min) = heap.peek().map(|entry| entry.sim) else {
-                    break; // top_k == 0
-                };
-                while let Some(run) = sims.get(i..i + 8) {
-                    // Counted rather than short-circuited, so it compiles to vector compares.
-                    if run.iter().map(|&sim| u8::from(sim > min)).sum::<u8>() > 0 {
-                        break;
-                    }
-                    i += 8;
-                }
-                let Some(&sim) = sims.get(i) else {
-                    break;
-                };
-                if sim > min {
-                    heap.pop();
-                    heap.push(Scored {
-                        sim,
-                        idx: docs[i] as usize,
-                    });
-                }
-                i += 1;
-            }
-        }
-        heap.into_sorted_vec()
-            .into_iter()
-            .map(|scored| MatchEntry {
-                haystack: self.haystack.get(scored.idx).map_or("", |s| s),
-                haystack_idx: scored.idx,
-                confidence: round_confidence(scored.sim),
-            })
-            .collect()
-    }
-
     /// The reference scorer: term-at-a-time over a corpus-wide score array, then a streaming
-    /// top-k over the documents in first-touch order.
+    /// top-k over the documents it touched.
     fn top_k_matches_scan<'a>(
         &'a self,
         needle_v: CsVecView<f64>,
@@ -975,39 +1155,35 @@ impl TFIDFMatcher {
                 }
             }
 
-            let mut heap: BinaryHeap<Scored> = BinaryHeap::with_capacity(top_k + 1);
+            let mut top = Top::new(top_k);
             for &doc in touched.iter() {
                 let d = doc as usize;
                 let denom = q_norm * self.haystack_norm[d];
                 let sim = if denom == 0.0 { 0.0 } else { scores[d] / denom };
                 scores[d] = 0.0; // reset in place; `touched` is cleared below
-                let entry = Scored { sim, idx: d };
-                if heap.len() < top_k {
-                    heap.push(entry);
-                } else if heap
-                    .peek()
-                    .is_some_and(|min_entry| entry.sim > min_entry.sim)
-                {
-                    heap.pop();
-                    heap.push(entry);
-                }
+                top.offer(sim, d);
             }
             touched.clear();
-
-            heap.into_sorted_vec()
-                .into_iter()
-                .map(|scored| MatchEntry {
-                    haystack: self.haystack.get(scored.idx).map_or("", |s| s),
-                    haystack_idx: scored.idx,
-                    confidence: round_confidence(scored.sim),
-                })
-                .collect()
+            self.matches_of(top)
         })
+    }
+
+    /// Makes ready what the first search of a large corpus would otherwise make: the cell
+    /// bounds by which the searches pass over documents that cannot be among the best. A
+    /// fraction of a second for millions of documents; nothing for a small corpus.
+    pub fn prepare(&self) {
+        if self.n_docs > SCAN_MAX_DOCS && self.positive_weights {
+            self.cells
+                .get_or_init(|| Cells::build(&self.postings, &self.haystack_norm));
+        }
     }
 
     /// Finds the top-k matches for a single needle string.
     ///
-    /// Returns a [`Needle`] containing the query and its ranked matches.
+    /// Returns a [`Needle`] containing the query and its ranked matches: by similarity, and of
+    /// two documents of the same similarity the one earlier in the corpus first. Which
+    /// documents are returned does not depend on anything else — of several of the same
+    /// similarity at the end of the `top_k`, the earliest in the corpus are.
     ///
     /// # Errors
     /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).

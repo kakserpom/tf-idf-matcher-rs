@@ -147,35 +147,47 @@ fn blocked_scorer_matches_scan() {
             corpus.push(permuted.join(" "));
         }
     }
-    for n in [2, 3] {
-        let matcher = TFIDFMatcher::new(corpus.iter().cloned(), n).unwrap();
-        assert!(matcher.positive_weights);
-        for q in 0..300 {
-            let needle = if q % 3 == 0 {
-                corpus[next(corpus.len())].clone()
-            } else {
-                (0..=next(3))
-                    .map(|_| word(&mut next))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            let ngrams = TFIDFMatcher::text_into_ngrams(&needle, n);
-            let tfidf = matcher.fitted.transform([ngrams.as_str()]);
-            let v = tfidf.outer_view(0).unwrap();
-            let q_norm = tfidf.normalize()[0];
-            for top_k in [1, 5, 30, 200] {
-                let key = |m: &MatchEntry| (m.haystack_idx, m.confidence.to_bits());
-                let blocked: Vec<_> = matcher
-                    .top_k_matches(v, q_norm, top_k)
-                    .iter()
-                    .map(key)
-                    .collect();
-                let scan: Vec<_> = matcher
-                    .top_k_matches_scan(v, q_norm, top_k)
-                    .iter()
-                    .map(key)
-                    .collect();
-                assert_eq!(blocked, scan, "{needle:?} n={n} top_k={top_k}");
+    // As it comes, and sorted: in a sorted corpus the documents next to each other are alike,
+    // and the blocked scorer passes over cells of them by their bounds (see `Cells`).
+    let mut sorted = corpus.clone();
+    sorted.sort();
+    for (corpus, with_cells) in [(corpus.clone(), false), (corpus, true), (sorted, true)] {
+        for n in [2, 3] {
+            let matcher = TFIDFMatcher::new(corpus.iter().cloned(), n).unwrap();
+            assert!(matcher.positive_weights);
+            // With the cell bounds whatever their share of the postings, and without them.
+            let cells = with_cells
+                .then(|| super::Cells::build_within(&matcher.postings, &matcher.haystack_norm, 1.0))
+                .flatten();
+            assert_eq!(cells.is_some(), with_cells);
+            matcher.cells.set(cells).unwrap();
+            for q in 0..300 {
+                let needle = if q % 3 == 0 {
+                    corpus[next(corpus.len())].clone()
+                } else {
+                    (0..=next(3))
+                        .map(|_| word(&mut next))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let ngrams = TFIDFMatcher::text_into_ngrams(&needle, n);
+                let tfidf = matcher.fitted.transform([ngrams.as_str()]);
+                let v = tfidf.outer_view(0).unwrap();
+                let q_norm = tfidf.normalize()[0];
+                for top_k in [1, 5, 30, 200] {
+                    let key = |m: &MatchEntry| (m.haystack_idx, m.confidence.to_bits());
+                    let blocked: Vec<_> = matcher
+                        .top_k_matches(v, q_norm, top_k)
+                        .iter()
+                        .map(key)
+                        .collect();
+                    let scan: Vec<_> = matcher
+                        .top_k_matches_scan(v, q_norm, top_k)
+                        .iter()
+                        .map(key)
+                        .collect();
+                    assert_eq!(blocked, scan, "{needle:?} n={n} top_k={top_k}");
+                }
             }
         }
     }
@@ -390,4 +402,43 @@ fn a_matcher_read_back_matches_the_same() {
     let mut packed = rmp_serde::to_vec(&matcher).unwrap();
     packed.truncate(packed.len() - 3);
     assert!(rmp_serde::from_slice::<TFIDFMatcher>(&packed).is_err());
+}
+
+/// Of documents of the same similarity the earlier in the corpus come first, and are the ones
+/// kept where `top_k` cuts through them — in a small corpus and in a large one alike.
+#[test]
+fn equal_similarities_go_by_the_order_of_the_corpus() {
+    for filler in [0usize, super::SCAN_MAX_DOCS + super::BLOCK as usize] {
+        // The same two words in either order: one n-gram vector, one similarity.
+        let mut corpus: Vec<String> = Vec::new();
+        for i in 0..filler {
+            corpus.push(format!("zq{i} xw{}", i * 7));
+            if i % 1000 == 0 {
+                corpus.push("anna maria".into());
+                corpus.push("maria anna".into());
+            }
+        }
+        for _ in 0..5 {
+            corpus.push("anna maria".into());
+            corpus.push("maria anna".into());
+        }
+        let twins: Vec<usize> = corpus
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| name.contains("anna"))
+            .map(|(i, _)| i)
+            .collect();
+        let matcher = TFIDFMatcher::new(corpus.iter().cloned(), 3).unwrap();
+        matcher.prepare();
+        for top_k in [1, 3, twins.len() - 1, twins.len()] {
+            let found: Vec<usize> = matcher
+                .find("maria anna", top_k)
+                .unwrap()
+                .matches
+                .iter()
+                .map(|m| m.haystack_idx)
+                .collect();
+            assert_eq!(found, twins[..top_k], "top_k={top_k}, {filler} others");
+        }
+    }
 }
