@@ -76,7 +76,9 @@ pub(crate) mod packed {
 
     fn unpack_all<T: Packed, E: Error>(bytes: &[u8]) -> Result<Vec<T>, E> {
         if !bytes.len().is_multiple_of(T::WIDTH) {
-            return Err(E::custom("a packed array of a length its element does not divide"));
+            return Err(E::custom(
+                "a packed array of a length its element does not divide",
+            ));
         }
         bytes
             .chunks_exact(T::WIDTH)

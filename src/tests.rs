@@ -343,7 +343,14 @@ fn discard_haystack_keeps_matches() {
 #[test]
 fn a_matcher_read_back_matches_the_same() {
     let corpus: Vec<String> = (0..300)
-        .map(|i| format!("ivan{} petrov{} anna maria {}", i % 7, i % 11, "na".repeat(i % 5)))
+        .map(|i| {
+            format!(
+                "ivan{} petrov{} anna maria {}",
+                i % 7,
+                i % 11,
+                "na".repeat(i % 5)
+            )
+        })
         .collect();
     let key = |matcher: &TFIDFMatcher, needle: &str| {
         matcher
@@ -351,7 +358,13 @@ fn a_matcher_read_back_matches_the_same() {
             .unwrap()
             .matches
             .into_iter()
-            .map(|m| (m.haystack_idx, m.haystack.to_owned(), m.confidence.to_bits()))
+            .map(|m| {
+                (
+                    m.haystack_idx,
+                    m.haystack.to_owned(),
+                    m.confidence.to_bits(),
+                )
+            })
             .collect::<Vec<_>>()
     };
     for discard in [false, true] {
