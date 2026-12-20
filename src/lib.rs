@@ -350,21 +350,19 @@ struct Bucket {
 struct BlockRange {
     start: u32,
     end: u32,
-    /// The feature's index among the query's.
-    feature: u32,
 }
 
 impl BlockRange {
     /// Adds `weight(pos)` to the block-local score of each document of `docs` (the block's chunk
-    /// of a list, up to the chunk's end) from `pos` on that falls in the block, recording the
-    /// documents touched first (in `first` and `touched`). Returns the position of the first
+    /// of a list, up to the chunk's end) from `pos` on that falls in the block, appending the
+    /// documents it is the first to touch to `touched`. Returns the position of the first
     /// document past the block.
     #[inline]
     fn accumulate(
         self,
         docs: &[u16],
         mut pos: usize,
-        (scores, first, touched, n_touched): (&mut [f64], &mut [u32], &mut [u32], &mut usize),
+        (scores, touched, n_touched): (&mut [f64], &mut [u32], &mut usize),
         weight: impl Fn(usize) -> f64,
     ) -> usize {
         let mut n = *n_touched;
@@ -377,8 +375,6 @@ impl BlockRange {
             let score = &mut scores[local as usize];
             // Branch-free: whether a document is fresh is close to a coin toss.
             let fresh = *score == 0.0;
-            let slot = &mut first[local as usize];
-            *slot = if fresh { self.feature } else { *slot };
             touched[n] = local;
             n += usize::from(fresh);
             *score += weight(pos);
@@ -480,10 +476,11 @@ impl BucketPool {
 struct BlockScratch {
     /// Block-local running scores.
     scores: Vec<f64>,
-    /// Block-local index of the query feature that touched each document first.
-    first: Vec<u32>,
-    /// Block-local documents in first-touch order.
+    /// Block-local documents in first-touch order: the features take their turns at a block, so
+    /// those a feature touched first are a run of it (see `runs`).
     touched: Vec<u32>,
+    /// Per query feature: where the run of documents it touched first ends in `touched`.
+    runs: Vec<usize>,
     /// Per query feature: the documents it touched first, with their similarities.
     buckets: BucketPool,
     /// Per query feature: the position reached in its posting list, and the chunk it is in.
@@ -778,15 +775,16 @@ impl TFIDFMatcher {
         BLOCK_SCRATCH.with(|cell| {
             let BlockScratch {
                 scores,
-                first,
                 touched,
+                runs,
                 buckets,
                 cursors,
                 bounds,
             } = &mut *cell.borrow_mut();
             bounds.reset(features.len());
             scores.resize(BLOCK as usize, 0.0);
-            first.resize(BLOCK as usize, 0);
+            runs.clear();
+            runs.resize(features.len(), 0);
             // One spare slot: a posting of an already touched document is written (and not
             // counted) past the last one.
             touched.resize(BLOCK as usize + 1, 0);
@@ -804,14 +802,15 @@ impl TFIDFMatcher {
                 // A block is within one chunk (`BLOCK` divides the chunk size).
                 let chunk = block_start >> CHUNK_BITS;
                 let base = chunk << CHUNK_BITS;
-                for ((fi, (list, products)), cursor) in
-                    (0u32..).zip(&features).zip(cursors.iter_mut())
+                for (((list, products), cursor), run_end) in
+                    features.iter().zip(cursors.iter_mut()).zip(runs.iter_mut())
                 {
                     let (pos, chunk_index) = *cursor;
                     // The list's earlier chunks are consumed by now, so its current one is this
                     // block's or a later one.
                     if list.chunks.get(chunk_index).is_none_or(|c| c.id != chunk) {
                         any |= chunk_index < list.chunks.len();
+                        *run_end = n_touched;
                         continue;
                     }
                     let chunk_end = list.chunk_range(chunk_index).end;
@@ -819,14 +818,8 @@ impl TFIDFMatcher {
                     let block = BlockRange {
                         start: block_start - base,
                         end: block_end - base,
-                        feature: fi,
                     };
-                    let state = (
-                        &mut scores[..],
-                        &mut first[..],
-                        &mut touched[..],
-                        &mut n_touched,
-                    );
+                    let state = (&mut scores[..], &mut touched[..], &mut n_touched);
                     // Most n-grams occur once per document, so a single weight is the usual case;
                     // otherwise one loop per code width, so the width is not tested per posting.
                     let pos = match (products.as_slice(), list.codes) {
@@ -841,24 +834,27 @@ impl TFIDFMatcher {
                     };
                     *cursor = (pos, chunk_index + usize::from(pos == chunk_end));
                     any |= pos < list.docs.len();
+                    *run_end = n_touched;
                 }
                 // File the block's documents under their first features — those that could enter
                 // the selection's heap, which nearly none can (see `Bounds`). The similarity is
                 // computed here, where the block's norms are read nearly in order, rather than
                 // in the bucket order of the selection below.
-                for &local in &touched[..n_touched] {
-                    let local_idx = local as usize;
-                    let doc = block_start + local;
-                    let score = std::mem::replace(&mut scores[local_idx], 0.0);
-                    let feature = first[local_idx] as usize;
-                    if bounds.rules_out(feature, score, self.haystack_norm[doc as usize]) {
-                        continue;
+                let mut run_start = 0usize;
+                for (feature, &run_end) in runs.iter().enumerate() {
+                    for &local in &touched[run_start..run_end] {
+                        let doc = block_start + local;
+                        let score = std::mem::replace(&mut scores[local as usize], 0.0);
+                        if bounds.rules_out(feature, score, self.haystack_norm[doc as usize]) {
+                            continue;
+                        }
+                        let sim = self.similarity(score, q_norm, doc as usize);
+                        if sim > bounds.sim[feature] {
+                            buckets.push(feature, doc, sim);
+                            bounds.filed(feature, sim, top_k, q_norm);
+                        }
                     }
-                    let sim = self.similarity(score, q_norm, doc as usize);
-                    if sim > bounds.sim[feature] {
-                        buckets.push(feature, doc, sim);
-                        bounds.filed(feature, sim, top_k, q_norm);
-                    }
+                    run_start = run_end;
                 }
                 n_touched = 0;
                 bounds.propagate();
