@@ -6,6 +6,8 @@ use std::cmp::Ordering::Equal;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
+#[cfg(feature = "serde")]
+mod persist;
 mod vectorizer;
 use vectorizer::Vectorizer;
 
@@ -86,13 +88,16 @@ impl Normalize for CsMat<f64> {
 /// what keeps batch throughput from being bottlenecked on streaming the whole TF-IDF matrix per
 /// query.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TFIDFMatcher {
     /// The corpus; shared by the matchers built on it with [`Self::from_shared`].
+    #[cfg_attr(feature = "serde", serde(with = "persist::corpus"))]
     haystack: Arc<[Box<str>]>,
     fitted: Vectorizer,
     /// Inverted index: for each feature (n-gram), the documents in which it occurs with their
     /// tf-idf weights.
     postings: Postings,
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     haystack_norm: Vec<f64>,
     n_docs: usize,
     ngram_length: usize,
@@ -117,27 +122,35 @@ struct ScoreScratch {
 /// directory per feature of where each 65,536-document chunk begins. That is 3 bytes a posting
 /// instead of 16 for `(u32, f64)`, which is most of the bytes a query reads.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Postings {
     /// `docs[offsets[f]..offsets[f + 1]]` (and the same range of `codes`) is feature `f`'s list,
     /// by ascending document; each entry is the document's low 16 bits (see `chunks`).
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     offsets: Vec<usize>,
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     docs: Vec<u16>,
     /// `chunks[chunk_offsets[f]..chunk_offsets[f + 1]]` are the chunks feature `f` has documents
     /// in, ascending.
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     chunk_offsets: Vec<usize>,
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     chunks: Vec<Chunk>,
     codes: Codes,
     /// `values[value_offsets[f]..value_offsets[f + 1]]` are feature `f`'s distinct weights.
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     value_offsets: Vec<usize>,
+    #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     values: Vec<f64>,
 }
 
 /// The postings' weight indices: a byte each, unless some feature has more than 256 distinct
 /// weights (a document repeating one n-gram hundreds of times), which takes two bytes each.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum Codes {
-    Narrow(Vec<u8>),
-    Wide(Vec<u16>),
+    Narrow(#[cfg_attr(feature = "serde", serde(with = "persist::packed"))] Vec<u8>),
+    Wide(#[cfg_attr(feature = "serde", serde(with = "persist::packed"))] Vec<u16>),
 }
 
 /// A range of [`Codes`].

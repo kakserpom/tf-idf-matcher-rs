@@ -22,6 +22,9 @@ The Rust implementation is more performant and more ergonomic.
 - Compute cosine similarity between query strings and the corpus
 - Retrieve top‑k matches with confidence scores ∈ `[0,1]`
 - Expose feature indices for deeper analysis
+- With the `serde` feature, write a fitted matcher out and read it back, so a large corpus is
+  indexed once and not at every start (the inverted index goes out as byte strings; use a format
+  with a bytes type, such as MessagePack or bincode)
 
 ## Installation
 

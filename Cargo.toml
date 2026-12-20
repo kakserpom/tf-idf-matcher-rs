@@ -16,9 +16,16 @@ categories = ["text-processing", "algorithms"]
 rayon = "1"
 sprs = "0.11"
 unicode-normalization = "0.1"
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+# `TFIDFMatcher` implements `Serialize` and `Deserialize`.
+serde = ["dep:serde"]
 
 [dev-dependencies]
 criterion = "0.8"
+rmp-serde = "1.3"
+serde_json = "1"
 
 [[bench]]
 name = "benchmark"

@@ -336,3 +336,45 @@ fn discard_haystack_keeps_matches() {
     assert_eq!(key(after), before);
     assert_ne!(before, Vec::new());
 }
+
+/// A matcher written out and read back gives the same matches to the bit, in a format with a
+/// bytes type and in one without.
+#[cfg(feature = "serde")]
+#[test]
+fn a_matcher_read_back_matches_the_same() {
+    let corpus: Vec<String> = (0..300)
+        .map(|i| format!("ivan{} petrov{} anna maria {}", i % 7, i % 11, "na".repeat(i % 5)))
+        .collect();
+    let key = |matcher: &TFIDFMatcher, needle: &str| {
+        matcher
+            .find(needle, 10)
+            .unwrap()
+            .matches
+            .into_iter()
+            .map(|m| (m.haystack_idx, m.haystack.to_owned(), m.confidence.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    for discard in [false, true] {
+        let mut matcher = TFIDFMatcher::new(corpus.clone(), 3).unwrap();
+        if discard {
+            matcher.discard_haystack();
+        }
+        let packed = rmp_serde::to_vec(&matcher).unwrap();
+        let from_bytes: TFIDFMatcher = rmp_serde::from_slice(&packed).unwrap();
+        let from_reader: TFIDFMatcher = rmp_serde::from_read(&packed[..]).unwrap();
+        let json = serde_json::to_string(&matcher).unwrap();
+        let from_json: TFIDFMatcher = serde_json::from_str(&json).unwrap();
+        for needle in ["ivan3 petrov", "maria anna", "nanana", "zzz"] {
+            let expected = key(&matcher, needle);
+            assert_eq!(key(&from_bytes, needle), expected, "{needle}");
+            assert_eq!(key(&from_reader, needle), expected, "{needle}");
+            assert_eq!(key(&from_json, needle), expected, "{needle}");
+        }
+        assert_ne!(key(&matcher, "ivan3 petrov"), Vec::new());
+    }
+    // A truncated array is refused, not read short.
+    let matcher = TFIDFMatcher::new(corpus, 3).unwrap();
+    let mut packed = rmp_serde::to_vec(&matcher).unwrap();
+    packed.truncate(packed.len() - 3);
+    assert!(rmp_serde::from_slice::<TFIDFMatcher>(&packed).is_err());
+}

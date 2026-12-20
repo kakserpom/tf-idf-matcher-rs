@@ -56,6 +56,7 @@ fn normalize_document(s: &str) -> String {
 
 /// A fitted TF-IDF vectorizer holding only the learned vocabulary.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Vectorizer {
     /// Maps each token to its feature index. Insertion order defines the index; the exact ordering
     /// is irrelevant to cosine similarity as long as `fit` and `transform` agree.
