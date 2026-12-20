@@ -388,8 +388,10 @@ impl BlockRange {
 /// Documents per chunk of the blocked scorer's buckets (see `BlockScratch::chunks`).
 const BUCKET_CHUNK: usize = 1 << 12;
 
-/// Corpora up to this many documents (a 1 MiB score array) are scored by the plain scan.
-const SCAN_MAX_DOCS: usize = 1 << 17;
+/// Corpora up to this many documents (a 256 KiB score array) are scored by the plain scan. On a
+/// corpus of names the two scorers take the same time at about 28,000 documents; at 100,000 the
+/// blocked one takes half the scan's.
+const SCAN_MAX_DOCS: usize = 1 << 15;
 
 /// The blocked scorer's buckets: per query feature, the documents it touched first, with their
 /// similarities, ascending.
