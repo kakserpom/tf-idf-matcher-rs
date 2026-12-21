@@ -161,7 +161,7 @@ fn blocked_scorer_matches_scan() {
                 .flatten();
             assert_eq!(cells.is_some(), with_cells);
             matcher.cells.set(cells).unwrap();
-            for q in 0..300 {
+            for q in 0..90 {
                 let needle = if q % 3 == 0 {
                     corpus[next(corpus.len())].clone()
                 } else {

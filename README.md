@@ -32,7 +32,7 @@ Add this crate to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tf-idf-matcher = "0.2"
+tf-idf-matcher = "0.3"
 ```
 
 ## Quick Start
@@ -89,13 +89,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   `MatchEntry::haystack` is empty afterwards.
 
 - `find(&self, needle: &str, top_k: usize)`  
-  Returns a `Needle` containing the top‑`k` matches for a single query.
+  Returns a `Needle` containing the top‑`k` matches for a single query: by similarity, and of two
+  documents of the same similarity the one earlier in the corpus first.
+
+- `find_with_ties(&self, needle: &str, top_k: usize, at_most: usize)`  
+  As `find`, with every document as similar to the query as the last of the top‑`k` — where the
+  cut would run through documents of one similarity (the same words in another order, say), all
+  of them are returned, up to `at_most` matches in all.
+
+- `prepare(&self)`  
+  Makes ready what the first search of a large corpus would otherwise make (see below), e.g.
+  after a matcher is read back with `serde`.
 
 - `find_many(&self, needles: Vec<&str>, top_k: usize)`  
   Returns a vector of `Needle` structs, one per query string.
 
 - `features(&self, needle: &str)`  
   Returns the indices of active TF-IDF features for a given query.
+
+## Large corpora
+
+A query reads only the posting lists of its own n‑grams. Over a corpus of more than 32,768
+documents they are read in cache-sized blocks, and the top‑`k` found so far set a floor that the
+rest of the corpus must reach. Where the documents next to each other are alike — a **sorted**
+corpus of names — the matcher keeps, for each n‑gram, the most it can add to a similarity within
+each run of 32 documents; a run whose bound is below the floor is not read at all. On a sorted
+corpus of 2.8 million names that leaves about 3% of the runs to read. The bounds are made at the
+first search (or by `prepare`), are not serialized, and are kept only where the corpus is in
+such an order that they pay.
 
 ## Benchmarks
 
