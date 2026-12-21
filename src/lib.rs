@@ -697,34 +697,82 @@ fn mark_live(live: &mut [bool], cell_bounds: &[f64], floor: f64) -> (bool, bool)
     (all, none)
 }
 
+/// How many matches a search returns.
+#[derive(Debug, Clone, Copy)]
+struct Limit {
+    top_k: usize,
+    /// With every document as similar as the last of the `top_k`, up to this many in all.
+    with_ties: Option<usize>,
+}
+
+impl Limit {
+    /// The best `top_k`.
+    fn top(top_k: usize) -> Self {
+        Self {
+            top_k,
+            with_ties: None,
+        }
+    }
+}
+
 /// The best `top_k` documents of those offered, whatever the order they are offered in: by
-/// similarity, and of two of the same similarity the one of the lower index.
+/// similarity, and of two of the same similarity the one of the lower index. Asked for with the
+/// ties (see [`Limit`]), the documents as similar as the last of them are kept too.
 struct Top {
     /// The worst of the kept on top.
     heap: BinaryHeap<Scored>,
-    top_k: usize,
+    limit: Limit,
+    /// With the ties: the documents of the worst kept one's similarity that the `top_k` have
+    /// no room for.
+    ties: Vec<Scored>,
 }
 
 impl Top {
-    fn new(top_k: usize) -> Self {
+    fn new(limit: Limit) -> Self {
         Self {
-            heap: BinaryHeap::with_capacity(top_k + 1),
-            top_k,
+            heap: BinaryHeap::with_capacity(limit.top_k + 1),
+            limit,
+            ties: Vec::new(),
         }
     }
 
-    /// Whether the document was taken in.
+    /// Whether the `top_k` best changed (and with them, perhaps, the floor).
+    // (Two documents are of one similarity when it is the same number: the same n-grams give
+    // the same sum, and nothing nearer than that is meant.)
+    #[allow(clippy::float_cmp)]
     #[inline]
     fn offer(&mut self, sim: f64, idx: usize) -> bool {
         let offered = Scored { sim, idx };
-        if self.heap.len() < self.top_k {
+        if self.heap.len() < self.limit.top_k {
             self.heap.push(offered);
-            true
-        } else if self.heap.peek().is_some_and(|worst| offered < *worst) {
+            return true;
+        }
+        let Some(&worst) = self.heap.peek() else {
+            return false;
+        };
+        if self.limit.with_ties.is_none() {
+            if offered < worst {
+                self.heap.pop();
+                self.heap.push(offered);
+                return true;
+            }
+            return false;
+        }
+        if sim > worst.sim {
             self.heap.pop();
             self.heap.push(offered);
+            // The one it took the place of is still as similar as the last of the best, or
+            // the last is now a more similar one and nothing kept beside them is its like.
+            if self.heap.peek().is_some_and(|last| last.sim == worst.sim) {
+                self.ties.push(worst);
+            } else {
+                self.ties.clear();
+            }
             true
         } else {
+            if sim == worst.sim {
+                self.ties.push(offered);
+            }
             false
         }
     }
@@ -733,14 +781,21 @@ impl Top {
     /// while fewer than `top_k` are held.
     fn floor(&self) -> f64 {
         match self.heap.peek() {
-            Some(worst) if self.heap.len() == self.top_k => worst.sim,
+            Some(worst) if self.heap.len() == self.limit.top_k => worst.sim,
             _ => f64::NEG_INFINITY,
         }
     }
 
     /// The kept, best first.
     fn into_sorted(self) -> Vec<Scored> {
-        self.heap.into_sorted_vec()
+        let Some(at_most) = self.limit.with_ties else {
+            return self.heap.into_sorted_vec();
+        };
+        let mut kept = self.heap.into_vec();
+        kept.extend(self.ties);
+        kept.sort_unstable();
+        kept.truncate(at_most.max(self.limit.top_k));
+        kept
     }
 }
 
@@ -933,9 +988,9 @@ impl TFIDFMatcher {
         &'a self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
-        top_k: usize,
+        limit: Limit,
     ) -> Vec<MatchEntry<'a>> {
-        if top_k == 0 || q_norm == 0.0 {
+        if limit.top_k == 0 || q_norm == 0.0 {
             return Vec::new();
         }
         // A zero or negative weight could bring a running score back to 0.0, which reads as a
@@ -945,9 +1000,9 @@ impl TFIDFMatcher {
             || !self.positive_weights
             || needle_v.iter().any(|(_, &q)| q <= 0.0)
         {
-            return self.top_k_matches_scan(needle_v, q_norm, top_k);
+            return self.top_k_matches_scan(needle_v, q_norm, limit);
         }
-        self.top_k_matches_blocked(needle_v, q_norm, top_k)
+        self.top_k_matches_blocked(needle_v, q_norm, limit)
     }
 
     /// [`Self::top_k_matches`] for a corpus and a query of positive weights.
@@ -955,14 +1010,14 @@ impl TFIDFMatcher {
         &'a self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
-        top_k: usize,
+        limit: Limit,
     ) -> Vec<MatchEntry<'a>> {
         let cells = self
             .cells
             .get_or_init(|| Cells::build(&self.postings, &self.haystack_norm))
             .as_ref();
         let features = self.query_features(needle_v, q_norm, cells);
-        let mut top = Top::new(top_k);
+        let mut top = Top::new(limit);
         BLOCK_SCRATCH.with(|cell| {
             let scratch = &mut *cell.borrow_mut();
             scratch.prepare(&features);
@@ -1122,9 +1177,9 @@ impl TFIDFMatcher {
         &'a self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
-        top_k: usize,
+        limit: Limit,
     ) -> Vec<MatchEntry<'a>> {
-        if top_k == 0 || q_norm == 0.0 {
+        if limit.top_k == 0 || q_norm == 0.0 {
             return Vec::new();
         }
         SCRATCH.with(|cell| {
@@ -1155,7 +1210,7 @@ impl TFIDFMatcher {
                 }
             }
 
-            let mut top = Top::new(top_k);
+            let mut top = Top::new(limit);
             for &doc in touched.iter() {
                 let d = doc as usize;
                 let denom = q_norm * self.haystack_norm[d];
@@ -1195,7 +1250,37 @@ impl TFIDFMatcher {
         let needles_tfidf = self.fitted.transform([needle_ngrams.as_str()]);
         let needle_v = needles_tfidf.outer_view(0).unwrap();
         let q_norm = needles_tfidf.normalize()[0];
-        let matches = self.top_k_matches(needle_v, q_norm, top_k);
+        let matches = self.top_k_matches(needle_v, q_norm, Limit::top(top_k));
+        Ok(Needle { needle, matches })
+    }
+
+    /// [`Self::find`], with every document as similar to the needle as the last of the `top_k`:
+    /// where the cut after `top_k` would run through documents of one similarity — the same
+    /// words in another order, or whatever else gives the same n-grams — all of them are
+    /// returned, so that none is left out for its place in the corpus. No more than `at_most`
+    /// matches in all (and no fewer than `top_k`, where the corpus has them): beyond that the
+    /// earliest in the corpus are kept, as [`Self::find`] keeps them.
+    ///
+    /// # Errors
+    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    ///
+    /// # Panics
+    /// Panics if the TF-IDF transformation returns an empty result (should not happen).
+    pub fn find_with_ties<'a>(
+        &'a self,
+        needle: &'a str,
+        top_k: usize,
+        at_most: usize,
+    ) -> Result<Needle<'a>, MatcherError> {
+        let needle_ngrams = Self::text_into_ngrams(needle, self.ngram_length);
+        let needles_tfidf = self.fitted.transform([needle_ngrams.as_str()]);
+        let needle_v = needles_tfidf.outer_view(0).unwrap();
+        let q_norm = needles_tfidf.normalize()[0];
+        let limit = Limit {
+            top_k,
+            with_ties: Some(at_most),
+        };
+        let matches = self.top_k_matches(needle_v, q_norm, limit);
         Ok(Needle { needle, matches })
     }
 
@@ -1242,7 +1327,7 @@ impl TFIDFMatcher {
         let mut results = Vec::with_capacity(needles.len());
         for (i, &needle) in needles.iter().enumerate() {
             let needle_vec: CsVecView<f64> = needles_tfidf.outer_view(i).unwrap();
-            let matches = self.top_k_matches(needle_vec, needles_norm[i], top_k);
+            let matches = self.top_k_matches(needle_vec, needles_norm[i], Limit::top(top_k));
             results.push(Needle { needle, matches });
         }
 

@@ -176,17 +176,36 @@ fn blocked_scorer_matches_scan() {
                 let q_norm = tfidf.normalize()[0];
                 for top_k in [1, 5, 30, 200] {
                     let key = |m: &MatchEntry| (m.haystack_idx, m.confidence.to_bits());
-                    let blocked: Vec<_> = matcher
-                        .top_k_matches(v, q_norm, top_k)
-                        .iter()
-                        .map(key)
-                        .collect();
-                    let scan: Vec<_> = matcher
-                        .top_k_matches_scan(v, q_norm, top_k)
-                        .iter()
-                        .map(key)
-                        .collect();
-                    assert_eq!(blocked, scan, "{needle:?} n={n} top_k={top_k}");
+                    // The best `top_k`; with the ties of the last, however many; and with them
+                    // up to a few more than `top_k`.
+                    let mut found = Vec::new();
+                    for with_ties in [None, Some(usize::MAX), Some(top_k + 3)] {
+                        let limit = super::Limit { top_k, with_ties };
+                        let blocked: Vec<_> = matcher
+                            .top_k_matches(v, q_norm, limit)
+                            .iter()
+                            .map(key)
+                            .collect();
+                        let scan: Vec<_> = matcher
+                            .top_k_matches_scan(v, q_norm, limit)
+                            .iter()
+                            .map(key)
+                            .collect();
+                        assert_eq!(blocked, scan, "{needle:?} n={n} {limit:?}");
+                        found.push(blocked);
+                    }
+                    // The ties come after the `top_k`, which are the same with them or without.
+                    let (best, with_ties, with_some) = (&found[0], &found[1], &found[2]);
+                    assert_eq!(
+                        with_ties[..best.len()],
+                        best[..],
+                        "{needle:?} n={n} top_k={top_k}"
+                    );
+                    assert_eq!(
+                        with_some[..],
+                        with_ties[..with_ties.len().min(top_k + 3)],
+                        "{needle:?} n={n} top_k={top_k}"
+                    );
                 }
             }
         }
@@ -441,4 +460,90 @@ fn equal_similarities_go_by_the_order_of_the_corpus() {
             assert_eq!(found, twins[..top_k], "top_k={top_k}, {filler} others");
         }
     }
+}
+
+/// The selection with the ties is the best `top_k` and every document as similar as the last of
+/// them, whatever the order the documents are offered in.
+#[test]
+fn the_selection_keeps_every_document_as_similar_as_the_last() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: usize| -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    for case in 0..2_000 {
+        // Few distinct similarities, so that most are shared.
+        let n = 1 + next(60);
+        let levels = 1 + next(6);
+        #[allow(clippy::cast_precision_loss)]
+        let sims: Vec<f64> = (0..n).map(|_| next(levels) as f64 / 7.0).collect();
+        let top_k = 1 + next(12);
+        let at_most = if next(3) == 0 {
+            top_k + next(5)
+        } else {
+            usize::MAX
+        };
+        // The expected: by similarity, then by index; cut after the last as similar as the
+        // `top_k`-th, and at `at_most`.
+        let mut ranked: Vec<usize> = (0..n).collect();
+        ranked.sort_by(|&a, &b| sims[b].total_cmp(&sims[a]).then(a.cmp(&b)));
+        let last = sims[ranked[top_k.min(n) - 1]];
+        let with_ties: Vec<usize> = ranked
+            .iter()
+            .copied()
+            .take_while(|&doc| sims[doc] >= last)
+            .take(at_most.max(top_k))
+            .collect();
+        let best: Vec<usize> = ranked.iter().copied().take(top_k).collect();
+        // Offered in an order of its own.
+        let mut order: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            order.swap(i, next(i + 1));
+        }
+        for (with_ties, expected) in [(None, &best), (Some(at_most), &with_ties)] {
+            let mut top = super::Top::new(super::Limit { top_k, with_ties });
+            for &doc in &order {
+                top.offer(sims[doc], doc);
+            }
+            let kept: Vec<usize> = top.into_sorted().iter().map(|scored| scored.idx).collect();
+            assert_eq!(
+                &kept, expected,
+                "case {case}: top_k={top_k} {with_ties:?} {sims:?}"
+            );
+        }
+    }
+}
+
+/// A document as similar as the last of the `top_k` is returned with them.
+#[test]
+fn find_with_ties_returns_the_likes_of_the_last() {
+    let corpus = [
+        "anna maria",
+        "boris ivanov",
+        "maria anna",
+        "ivan borisov",
+        "anna",
+    ];
+    let matcher = TFIDFMatcher::new(corpus.iter().map(ToString::to_string), 3).unwrap();
+    let found = |needle: &str, top_k: usize, at_most: usize| -> Vec<usize> {
+        matcher
+            .find_with_ties(needle, top_k, at_most)
+            .unwrap()
+            .matches
+            .iter()
+            .map(|m| m.haystack_idx)
+            .collect()
+    };
+    // The two orders of the words are one similarity: both come where one is asked for.
+    assert_eq!(found("maria anna", 1, usize::MAX), [0, 2]);
+    assert_eq!(found("maria anna", 1, 1), [0]);
+    assert_eq!(found("maria anna", 2, usize::MAX), [0, 2]);
+    // Nothing is like the last of three.
+    assert_eq!(found("maria anna", 3, usize::MAX), [0, 2, 4]);
+    assert_eq!(
+        matcher.find("maria anna", 1).unwrap().matches[0].haystack_idx,
+        0
+    );
 }
