@@ -60,6 +60,29 @@ have are left out, as they cannot match anything. So:
 - **A query's scores depend only on the query and the corpus**, not on what else is searched at
   the same time.
 
+### Weighting the query by its counts
+
+With the idf on both sides, a rare n-gram counts twice over. That is what makes a copy score 1,
+and it has a cost: a misspelling makes n-grams of its own, and where the corpus has them — rare
+ones, as a rule — they pull the query towards the documents that share them, away from the one
+it misspells. On a million names, the right name is first for 94.9% of queries with a letter
+changed, against 95.5% when the query is weighted by its counts alone.
+
+If the matcher is the first stage of a search — it picks the candidates, something else scores
+them — that ranking may matter more than a copy scoring exactly 1:
+
+```rust
+use tf_idf_matcher::{QueryWeighting, TFIDFMatcher};
+
+let matcher = TFIDFMatcher::new(["Vladimir Putin", "Joe Biden"], 3)?
+    .with_query_weighting(QueryWeighting::Count);
+# Ok::<(), tf_idf_matcher::MatcherError>(())
+```
+
+The idf then weighs in once, on the document's side. A copy of a document is still the best
+match, a little below 1. The index is the same for either weighting, so the choice can be changed
+at any time (`set_query_weighting`); it is saved with the matcher.
+
 ## 4. Similarity
 
 The similarity of a query `q` and a document `d` is the cosine of the angle between their vectors:

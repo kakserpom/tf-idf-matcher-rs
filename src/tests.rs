@@ -648,3 +648,82 @@ fn punctuation_separates_words() {
     assert_eq!(found.matches[0].haystack_idx, 0);
     assert_eq!(found.matches[0].confidence, 1.0);
 }
+
+/// With [`QueryWeighting::Count`] the idf weighs in on the document's side alone: the score is
+/// the cosine of the query's counts and the document's tf-idf vector. A copy of a document is
+/// still the first found, a little below 1; and the choice changes nothing in the index.
+#[test]
+fn a_query_weighted_by_its_counts() {
+    let corpus = [
+        "Vladimir Putin",
+        "Vladimir Vladimirovich Putin",
+        "Vladimir Zhirinovsky",
+        "Joe Biden",
+    ];
+    let by_idf = TFIDFMatcher::new(corpus, 3).unwrap();
+    assert_eq!(by_idf.query_weighting(), QueryWeighting::CorpusIdf);
+    let by_count = by_idf.clone().with_query_weighting(QueryWeighting::Count);
+    assert_eq!(by_count.query_weighting(), QueryWeighting::Count);
+
+    let (v, q_norm) = by_count.query_vector("vladimir putin");
+    assert!(
+        v.iter()
+            .all(|(_, &weight)| (weight - 1.0).abs() < f64::EPSILON)
+    );
+    assert!((q_norm * q_norm - f64::from(u32::try_from(v.nnz()).unwrap())).abs() < 1e-9);
+
+    let found = by_count.find("Vladimir Putin", 4).unwrap();
+    assert_eq!(found.matches[0].haystack_idx, 0);
+    let copy = found.matches[0].confidence;
+    assert!(copy < 1.0 && copy > 0.95, "{copy}");
+    // The cosine, made by hand.
+    let dot: f64 = v
+        .iter()
+        .map(|(feature, &q)| {
+            let list = by_count.postings.get(feature).unwrap();
+            list.documents()
+                .find(|&(_, d)| d == 0)
+                .map_or(0.0, |(pos, _)| q * list.values[list.codes.get(pos)])
+        })
+        .sum();
+    // (A match's confidence is rounded to two decimals.)
+    assert!((by_count.similarity(dot, q_norm, 0) - copy).abs() <= 0.005);
+    assert_eq!(
+        by_idf.find("Vladimir Putin", 1).unwrap().matches[0].confidence,
+        1.0
+    );
+
+    // `find_many` is `find` for each, with either weighting.
+    let many = by_count.find_many(vec!["vladimr putn", "joe"], 2).unwrap();
+    let alone = by_count.find("vladimr putn", 2).unwrap();
+    assert_eq!(many[0].matches.len(), alone.matches.len());
+    for (a, b) in many[0].matches.iter().zip(&alone.matches) {
+        assert_eq!(
+            (a.haystack_idx, a.confidence.to_bits()),
+            (b.haystack_idx, b.confidence.to_bits())
+        );
+    }
+}
+
+/// The weighting of queries is saved with the matcher; an index saved before it was a choice
+/// has none, and weights them by the corpus's idf.
+#[cfg(feature = "serde")]
+#[test]
+fn the_query_weighting_is_saved() {
+    let matcher = TFIDFMatcher::new(["Vladimir Putin", "Joe Biden"], 3)
+        .unwrap()
+        .with_query_weighting(QueryWeighting::Count);
+    let packed = rmp_serde::to_vec(&matcher).unwrap();
+    let back: TFIDFMatcher = rmp_serde::from_slice(&packed).unwrap();
+    assert_eq!(back.query_weighting(), QueryWeighting::Count);
+
+    let mut json: serde_json::Value = serde_json::to_value(&matcher).unwrap();
+    assert!(
+        json.as_object_mut()
+            .unwrap()
+            .remove("query_weighting")
+            .is_some()
+    );
+    let old: TFIDFMatcher = serde_json::from_value(json).unwrap();
+    assert_eq!(old.query_weighting(), QueryWeighting::CorpusIdf);
+}

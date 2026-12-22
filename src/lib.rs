@@ -69,6 +69,25 @@ impl Needle<'_> {
     }
 }
 
+/// How the n-grams of a query are weighted (see [`TFIDFMatcher::with_query_weighting`]). The
+/// documents of the corpus are always weighted by the corpus's idf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum QueryWeighting {
+    /// As a document is: the n-gram's count times its idf in the corpus. A query equal to a
+    /// document has a similarity of exactly 1 to it. The rare n-grams count twice over — in the
+    /// query and in the document — so a misspelt query leans towards the documents that share
+    /// the n-grams its misspelling made.
+    #[default]
+    CorpusIdf,
+    /// By its count alone: the idf weighs in once, on the document's side. A copy of a document
+    /// scores a little below 1 — the more below, the more its n-grams differ in rarity — and
+    /// a misspelt query ranks the document it misspells a little higher than with
+    /// [`Self::CorpusIdf`].
+    Count,
+}
+
 /// A TF-IDF based string matcher for finding approximate matches in a corpus.
 ///
 /// Retrieval uses an inverted index (`postings`: feature -> `[(doc, weight)]`) rather than a dense
@@ -93,6 +112,10 @@ pub struct TFIDFMatcher {
     /// Every posting weight is positive, so a document's running score is nonzero from its first
     /// posting on — the precondition of the blocked scorer (see `top_k_matches`).
     positive_weights: bool,
+    /// How a query's n-grams are weighted. Absent from an index saved before it was a choice,
+    /// which then weights them by the corpus's idf.
+    #[cfg_attr(feature = "serde", serde(default))]
+    query_weighting: QueryWeighting,
     /// The cell bounds of the blocked scorer (see [`Cells`]), made of the postings at the first
     /// search that can use them; `None` inside for a corpus they do not pay for.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -964,14 +987,37 @@ impl TFIDFMatcher {
             n_docs,
             ngram_length,
             positive_weights,
+            query_weighting: QueryWeighting::default(),
             cells: std::sync::OnceLock::new(),
         })
     }
 
-    /// A needle's TF-IDF vector and its norm. Each of its n-grams the corpus has is weighted as in
-    /// a document — its count times the corpus's idf, made the same way from the feature's
-    /// document frequency (the length of its posting list) — so a needle equal to a document has
-    /// that document's vector, and a similarity of 1 to it. N-grams the corpus does not have are
+    /// The matcher with the n-grams of its queries weighted as `weighting` says; the default is
+    /// [`QueryWeighting::CorpusIdf`]. The index is the same for either, so this costs nothing and
+    /// can be changed at any time (see [`Self::set_query_weighting`]); it is saved with the
+    /// matcher.
+    #[must_use]
+    pub fn with_query_weighting(mut self, weighting: QueryWeighting) -> Self {
+        self.query_weighting = weighting;
+        self
+    }
+
+    /// Sets how the n-grams of a query are weighted (see [`Self::with_query_weighting`]).
+    pub fn set_query_weighting(&mut self, weighting: QueryWeighting) {
+        self.query_weighting = weighting;
+    }
+
+    /// How the n-grams of a query are weighted.
+    #[must_use]
+    pub fn query_weighting(&self) -> QueryWeighting {
+        self.query_weighting
+    }
+
+    /// A needle's vector and its norm. With [`QueryWeighting::CorpusIdf`] each of its n-grams the
+    /// corpus has is weighted as in a document — its count times the corpus's idf, made the same
+    /// way from the feature's document frequency (the length of its posting list) — so a needle
+    /// equal to a document has that document's vector, and a similarity of 1 to it. With
+    /// [`QueryWeighting::Count`] the weight is the count. N-grams the corpus does not have are
     /// left out.
     fn query_vector(&self, needle: &str) -> (CsVec<f64>, f64) {
         let ngrams = Self::text_into_ngrams(needle, self.ngram_length);
@@ -980,8 +1026,15 @@ impl TFIDFMatcher {
             .feature_counts(&ngrams)
             .into_iter()
             .map(|(feature, count)| {
-                let df = self.postings.offsets[feature + 1] - self.postings.offsets[feature];
-                (feature, f64::from(count) * Vectorizer::idf(self.n_docs, df))
+                let weight = match self.query_weighting {
+                    QueryWeighting::CorpusIdf => {
+                        let df =
+                            self.postings.offsets[feature + 1] - self.postings.offsets[feature];
+                        f64::from(count) * Vectorizer::idf(self.n_docs, df)
+                    }
+                    QueryWeighting::Count => f64::from(count),
+                };
+                (feature, weight)
             })
             .unzip();
         // Summed in ascending feature order, as a document's norm is.
