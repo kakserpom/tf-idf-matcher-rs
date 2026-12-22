@@ -170,10 +170,8 @@ fn blocked_scorer_matches_scan() {
                         .collect::<Vec<_>>()
                         .join(" ")
                 };
-                let ngrams = TFIDFMatcher::text_into_ngrams(&needle, n);
-                let tfidf = matcher.fitted.transform([ngrams.as_str()]);
-                let v = tfidf.outer_view(0).unwrap();
-                let q_norm = tfidf.normalize()[0];
+                let (v, q_norm) = matcher.query_vector(&needle);
+                let v = v.view();
                 for top_k in [1, 5, 30, 200] {
                     let key = |m: &MatchEntry| (m.haystack_idx, m.confidence.to_bits());
                     // The best `top_k`; with the ties of the last, however many; and with them
@@ -546,4 +544,107 @@ fn find_with_ties_returns_the_likes_of_the_last() {
         matcher.find("maria anna", 1).unwrap().matches[0].haystack_idx,
         0
     );
+}
+
+/// A needle equal to a document has a similarity of exactly 1 to it — the n-grams of the needle
+/// are weighted by the corpus's idf, as the document's are — however rare or common its n-grams.
+#[test]
+fn an_exact_copy_has_a_similarity_of_one() {
+    let corpus: Vec<String> = (0..2_000)
+        .map(|i| {
+            format!(
+                "{} {}ov {}",
+                ["ivan", "petr", "anna", "maria", "oleg"][i % 5],
+                ["kuzn", "smirn", "zhel", "ab", "x"][i % 7 % 5],
+                "na".repeat(i % 3 + 1) + &i.to_string()
+            )
+        })
+        .collect();
+    // A small corpus (the scan) and one past `SCAN_MAX_DOCS` (the blocked scorer).
+    let large: Vec<String> = (0..super::SCAN_MAX_DOCS + 100)
+        .map(|i| corpus[i % corpus.len()].clone() + " " + &(i / corpus.len()).to_string())
+        .collect();
+    for corpus in [&corpus, &large] {
+        let matcher = TFIDFMatcher::new(corpus.iter().map(String::as_str), 3).unwrap();
+        for (idx, doc) in corpus.iter().enumerate().step_by(97) {
+            let found = matcher.find(doc, 1).unwrap();
+            assert_eq!(found.matches[0].haystack_idx, idx, "{doc}");
+            assert_eq!(found.matches[0].confidence, 1.0, "{doc}");
+            let (v, q_norm) = matcher.query_vector(doc);
+            let dot: f64 = v
+                .iter()
+                .map(|(f, &q)| {
+                    let list = matcher.postings.get(f).unwrap();
+                    list.documents()
+                        .find(|&(_, d)| d as usize == idx)
+                        .map_or(0.0, |(pos, _)| q * list.values[list.codes.get(pos)])
+                })
+                .sum();
+            let similarity = matcher.similarity(dot, q_norm, idx);
+            assert!((similarity - 1.0).abs() < 1e-12, "{doc}: {similarity}");
+        }
+    }
+}
+
+/// `find_many` gives each needle what `find` gives it, whatever the other needles.
+#[test]
+fn find_many_is_find_for_each() {
+    let corpus = [
+        "Vladimir Putin",
+        "Putin Vladimir",
+        "Vladimir Vladimirovich Putin",
+        "Joe Biden",
+    ];
+    let matcher = TFIDFMatcher::new(corpus, 3).unwrap();
+    let key = |needle: &Needle| {
+        needle
+            .matches
+            .iter()
+            .map(|m| (m.haystack_idx, m.confidence.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    let alone = matcher.find("vladimr putn", 3).unwrap();
+    for batch in [
+        vec!["vladimr putn"],
+        vec!["vladimir", "vladimr putn", "vladimir vladimirovich"],
+    ] {
+        let results = matcher.find_many(batch.clone(), 3).unwrap();
+        let at = batch.iter().position(|&n| n == "vladimr putn").unwrap();
+        assert_eq!(key(&results[at]), key(&alone));
+        for (needle, result) in batch.iter().zip(&results) {
+            assert_eq!(key(result), key(&matcher.find(needle, 3).unwrap()));
+        }
+    }
+}
+
+/// Punctuation, symbols and `_` separate words, as whitespace does; letters with their combining
+/// marks and digits do not.
+#[test]
+fn punctuation_separates_words() {
+    for n in [2, 3] {
+        let words = TFIDFMatcher::text_into_ngrams("putin vladimir", n);
+        for text in [
+            "PUTIN, Vladimir",
+            "putin.vladimir",
+            "putin-vladimir",
+            "(putin) _vladimir_!",
+        ] {
+            assert_eq!(TFIDFMatcher::text_into_ngrams(text, n), words, "{text}");
+        }
+    }
+    assert_eq!(
+        TFIDFMatcher::text_into_ngrams("o'brien", 3),
+        "_o_ _br bri rie ien en_"
+    );
+    assert_eq!(TFIDFMatcher::text_into_ngrams("r2d2", 3), "_r2 r2d 2d2 d2_");
+    // A decomposed letter is one word with its mark, as the composed one is.
+    assert_eq!(
+        TFIDFMatcher::words("Jose\u{301} Marti\u{301}").collect::<Vec<_>>(),
+        ["Jose\u{301}", "Marti\u{301}"]
+    );
+
+    let matcher = TFIDFMatcher::new(["PUTIN, Vladimir Vladimirovich", "Joe Biden"], 3).unwrap();
+    let found = matcher.find("Putin Vladimir Vladimirovich", 1).unwrap();
+    assert_eq!(found.matches[0].haystack_idx, 0);
+    assert_eq!(found.matches[0].confidence, 1.0);
 }

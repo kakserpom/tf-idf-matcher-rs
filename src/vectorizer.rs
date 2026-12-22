@@ -5,19 +5,20 @@
 //! [`crate::TFIDFMatcher::text_into_ngrams`]), so the vectorizer boils down to: build a
 //! token -> feature-index vocabulary, then map documents to a sparse TF-IDF matrix.
 //!
-//! The numerics reproduce linfa's defaults exactly so scores are unchanged:
+//! The numerics follow linfa's defaults for the corpus:
 //! * document strings are NFKD-normalized then lowercased before tokenizing (`normalize` +
 //!   `convert_to_lowercase`);
-//! * the IDF uses the `Smooth` method, `ln((1 + n) / (1 + df)) + 1`;
-//! * crucially, IDF is recomputed per [`transform`](Vectorizer::transform) call from the batch
-//!   being transformed (both `n` and the document frequencies come from that batch), never stored
-//!   at fit time. Only the vocabulary is retained across calls — matching linfa's
-//!   `FittedTfIdfVectorizer`.
+//! * the IDF uses the `Smooth` method, `ln((1 + n) / (1 + df)) + 1`, over the corpus.
+//!
+//! Only the vocabulary is kept. A query is turned into its [feature
+//! counts](Vectorizer::feature_counts), which the matcher weights by the corpus's idf — derived
+//! from its postings — so that a query equal to a document has the document's own vector.
 //!
 //! Because everything is owned plain data (`HashMap`, `Vec`), the vectorizer — and therefore
 //! [`crate::TFIDFMatcher`] — is `Send + Sync`, which is what lets the matcher be shared across
 //! threads.
 
+#[cfg(test)]
 use sprs::{CompressedStorage, CsMat, CsVec};
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
@@ -187,10 +188,32 @@ impl Vectorizer {
         self.vocabulary.len()
     }
 
+    /// The features of `doc` (whitespace-separated tokens, before normalization) that the
+    /// vocabulary has, ascending, with their counts. Tokens it does not have are left out.
+    pub(crate) fn feature_counts(&self, doc: &str) -> Vec<(usize, u32)> {
+        let normalized = normalize_document(doc);
+        let mut ids: Vec<usize> = normalized
+            .split_whitespace()
+            .filter_map(|token| self.vocabulary.get(token).copied())
+            .collect();
+        ids.sort_unstable();
+        ids.chunk_by(|a, b| a == b)
+            .map(|run| {
+                (
+                    run[0],
+                    u32::try_from(run.len()).expect("a document of over 4G tokens"),
+                )
+            })
+            .collect()
+    }
+
     /// Transforms `docs` into a `(n_docs, n_features)` sparse TF-IDF matrix (CSR).
     ///
     /// The IDF is derived from this batch: `n` is the number of documents passed in and each
-    /// feature's document frequency is counted over those same documents.
+    /// feature's document frequency is counted over those same documents. (The matcher weights
+    /// a query by the corpus's idf instead; this is the reference the corpus side is checked
+    /// against.)
+    #[cfg(test)]
     pub(crate) fn transform<I, S>(&self, docs: I) -> CsMat<f64>
     where
         I: IntoIterator<Item = S>,

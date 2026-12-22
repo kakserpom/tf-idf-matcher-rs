@@ -1,10 +1,11 @@
 #![warn(clippy::pedantic)]
-use sprs::{CsMat, CsVecView};
+use sprs::{CsVec, CsVecView};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::cmp::Ordering::Equal;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+use unicode_normalization::char::is_combining_mark;
 
 #[cfg(feature = "serde")]
 mod persist;
@@ -65,18 +66,6 @@ impl Needle<'_> {
                 self.needle, haystack, confidence, haystack_idx
             );
         }
-    }
-}
-
-trait Normalize {
-    fn normalize(&self) -> Vec<f64>;
-}
-impl Normalize for CsMat<f64> {
-    #[inline]
-    fn normalize(&self) -> Vec<f64> {
-        self.outer_iterator()
-            .map(|row| row.data().iter().map(|x| x * x).sum::<f64>().sqrt())
-            .collect()
     }
 }
 
@@ -837,16 +826,24 @@ impl PartialOrd for Scored {
 }
 
 impl TFIDFMatcher {
+    /// The words of `text`: its runs of letters and digits (with the combining marks that go with
+    /// them). Whitespace, punctuation and symbols all separate words, so `PUTIN, Vladimir` and
+    /// `Putin Vladimir` are the same two words, and so are `Jean-Pierre` and `Jean Pierre`.
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !(c.is_alphanumeric() || is_combining_mark(c)))
+            .filter(|word| !word.is_empty())
+    }
+
     fn text_into_ngrams(text: &str, n: usize) -> String {
         // Pre-calculate capacity: text length + underscores + 2 boundary chars
-        let word_count = text.split_whitespace().count();
+        let word_count = Self::words(text).count();
         let estimated_len = text.len() + word_count.saturating_sub(1) + 2;
         let mut chars = Vec::with_capacity(estimated_len);
 
         // Build character sequence: _word1_word2_
         chars.push('_');
         let mut first = true;
-        for word in text.split_whitespace() {
+        for word in Self::words(text) {
             if !first {
                 chars.push('_');
             }
@@ -969,6 +966,27 @@ impl TFIDFMatcher {
             positive_weights,
             cells: std::sync::OnceLock::new(),
         })
+    }
+
+    /// A needle's TF-IDF vector and its norm. Each of its n-grams the corpus has is weighted as in
+    /// a document — its count times the corpus's idf, made the same way from the feature's
+    /// document frequency (the length of its posting list) — so a needle equal to a document has
+    /// that document's vector, and a similarity of 1 to it. N-grams the corpus does not have are
+    /// left out.
+    fn query_vector(&self, needle: &str) -> (CsVec<f64>, f64) {
+        let ngrams = Self::text_into_ngrams(needle, self.ngram_length);
+        let (indices, values): (Vec<usize>, Vec<f64>) = self
+            .fitted
+            .feature_counts(&ngrams)
+            .into_iter()
+            .map(|(feature, count)| {
+                let df = self.postings.offsets[feature + 1] - self.postings.offsets[feature];
+                (feature, f64::from(count) * Vectorizer::idf(self.n_docs, df))
+            })
+            .unzip();
+        // Summed in ascending feature order, as a document's norm is.
+        let norm = values.iter().map(|x| x * x).sum::<f64>().sqrt();
+        (CsVec::new(self.fitted.n_features(), indices, values), norm)
     }
 
     /// Score a query's sparse TF-IDF vector against the corpus via the inverted index and return the
@@ -1242,15 +1260,9 @@ impl TFIDFMatcher {
     ///
     /// # Errors
     /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
-    ///
-    /// # Panics
-    /// Panics if the TF-IDF transformation returns an empty result (should not happen).
     pub fn find<'a>(&'a self, needle: &'a str, top_k: usize) -> Result<Needle<'a>, MatcherError> {
-        let needle_ngrams = Self::text_into_ngrams(needle, self.ngram_length);
-        let needles_tfidf = self.fitted.transform([needle_ngrams.as_str()]);
-        let needle_v = needles_tfidf.outer_view(0).unwrap();
-        let q_norm = needles_tfidf.normalize()[0];
-        let matches = self.top_k_matches(needle_v, q_norm, Limit::top(top_k));
+        let (needle_v, q_norm) = self.query_vector(needle);
+        let matches = self.top_k_matches(needle_v.view(), q_norm, Limit::top(top_k));
         Ok(Needle { needle, matches })
     }
 
@@ -1263,74 +1275,48 @@ impl TFIDFMatcher {
     ///
     /// # Errors
     /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
-    ///
-    /// # Panics
-    /// Panics if the TF-IDF transformation returns an empty result (should not happen).
     pub fn find_with_ties<'a>(
         &'a self,
         needle: &'a str,
         top_k: usize,
         at_most: usize,
     ) -> Result<Needle<'a>, MatcherError> {
-        let needle_ngrams = Self::text_into_ngrams(needle, self.ngram_length);
-        let needles_tfidf = self.fitted.transform([needle_ngrams.as_str()]);
-        let needle_v = needles_tfidf.outer_view(0).unwrap();
-        let q_norm = needles_tfidf.normalize()[0];
+        let (needle_v, q_norm) = self.query_vector(needle);
         let limit = Limit {
             top_k,
             with_ties: Some(at_most),
         };
-        let matches = self.top_k_matches(needle_v, q_norm, limit);
+        let matches = self.top_k_matches(needle_v.view(), q_norm, limit);
         Ok(Needle { needle, matches })
     }
 
     /// Returns the indices of active TF-IDF features for a needle.
     ///
     /// Useful for debugging and understanding which n-grams are matched.
-    ///
-    /// # Panics
-    /// Panics if the TF-IDF transformation returns an empty result (should not happen).
     #[must_use]
     pub fn features(&self, needle: &str) -> Vec<usize> {
         let needle_ngrams = Self::text_into_ngrams(needle, self.ngram_length);
         self.fitted
-            .transform([needle_ngrams.as_str()])
-            .outer_view(0)
-            .expect("Outer view failed")
-            .indices()
-            .to_vec()
+            .feature_counts(&needle_ngrams)
+            .into_iter()
+            .map(|(feature, _)| feature)
+            .collect()
     }
 
-    /// Finds the top-k matches for multiple needle strings.
-    ///
-    /// More efficient than calling [`find`](Self::find) repeatedly due to
-    /// batched TF-IDF transformation and heap-based top-k selection.
+    /// Finds the top-k matches for each of several needle strings: [`Self::find`] for each, in
+    /// order. Each needle is searched on its own, so its matches do not depend on the others.
     ///
     /// # Errors
     /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
-    ///
-    /// # Panics
-    /// Panics if the TF-IDF transformation returns fewer rows than expected.
     pub fn find_many<'a>(
         &'a self,
         needles: impl Into<Vec<&'a str>>,
         top_k: usize,
     ) -> Result<Vec<Needle<'a>>, MatcherError> {
-        let needles: Vec<&str> = needles.into();
-        let needle_ngrams: Vec<String> = needles
-            .iter()
-            .map(|needle| Self::text_into_ngrams(needle, self.ngram_length))
-            .collect();
-        let needles_tfidf = self.fitted.transform(&needle_ngrams);
-        let needles_norm = needles_tfidf.normalize();
-
-        let mut results = Vec::with_capacity(needles.len());
-        for (i, &needle) in needles.iter().enumerate() {
-            let needle_vec: CsVecView<f64> = needles_tfidf.outer_view(i).unwrap();
-            let matches = self.top_k_matches(needle_vec, needles_norm[i], Limit::top(top_k));
-            results.push(Needle { needle, matches });
-        }
-
-        Ok(results)
+        needles
+            .into()
+            .into_iter()
+            .map(|needle| self.find(needle, top_k))
+            .collect()
     }
 }
