@@ -43,11 +43,11 @@ every score.
 
 A matcher read back is ready to search. Some structures used for large corpora (see
 [Scoring large corpora](internals-scoring.md)) are not saved; they are made again as the matcher
-is read — some tens of milliseconds for millions of documents, within the read.
+is read, where the corpus is in an order that they pay for — some tens of milliseconds for
+millions of documents. Where it is not, the read only finds that out, in a few milliseconds.
 
 The [query weighting](how-it-works.md#weighting-the-query-by-its-counts) is saved with the
-matcher. An index saved before it was a choice has none and weights queries by the idf of the
-corpus.
+matcher.
 
 ## Size and speed
 

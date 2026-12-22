@@ -128,8 +128,8 @@ rest of the corpus must reach. Where the documents next to each other are alike 
 corpus of names — the matcher keeps, for each n‑gram, the most it can add to a similarity within
 each run of 32 documents; a run whose bound is below the floor is not read at all. On a sorted
 corpus of 2.8 million names that leaves about 3% of the runs to read. The bounds are made at the
-build, and again when a saved matcher is read (they are not serialized), and are kept only where the corpus is in
-such an order that they pay.
+build, and again when a saved matcher is read (they are not serialized), and are kept only where
+the corpus is in such an order that they pay.
 
 ## Benchmarks
 

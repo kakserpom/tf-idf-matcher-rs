@@ -50,7 +50,8 @@ its 256 cells are computed, and the postings of cells whose bound is below the f
 The bounds are only worth keeping when the cells are few compared to the postings — when a
 feature's postings come in runs within the same cell, which is what a sorted corpus gives. When
 there are more cells than 40% of the postings, the bounds would cost more to read than they save,
-and the matcher drops them; the synthetic corpus of the benchmark is in this case. On a sorted
+and the matcher does not make them: it counts the cells first, which takes a few milliseconds for
+millions of documents. The synthetic corpus of the benchmark is in this case. On a sorted
 corpus of 2.8 million real names they leave about 3% of the cells to read.
 
 The bounds are made when the matcher of a large corpus is built or read back, take some

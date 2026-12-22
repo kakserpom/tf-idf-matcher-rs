@@ -115,7 +115,8 @@ pub struct TFIDFMatcher {
     /// posting on — the precondition of the blocked scorer (see `top_k_matches`).
     positive_weights: bool,
     /// How a query's n-grams are weighted. Absent from an index saved before it was a choice,
-    /// which then weights them by the corpus's idf.
+    /// which then weights them by the corpus's idf (read with `rmp-serde` or `serde_json`;
+    /// bincode does not read such an index).
     #[cfg_attr(feature = "serde", serde(default))]
     query_weighting: QueryWeighting,
     /// The cell bounds of the blocked scorer (see [`Cells`]), made of the postings when the
@@ -427,8 +428,6 @@ struct Cells {
 }
 
 impl Cells {
-    /// The cells of `postings` over documents of the norms `norms`; `None` where they are too
-    /// many to pay (see [`CELLS_MAX_SHARE`]).
     /// The cells of a matcher's postings, where its searches use them: a corpus the blocked
     /// scorer searches (see `TFIDFMatcher::top_k_matches`), and one they pay for.
     fn of(
@@ -442,6 +441,8 @@ impl Cells {
             .flatten()
     }
 
+    /// The cells of `postings` over documents of the norms `norms`; `None` where they are too
+    /// many to pay (see [`CELLS_MAX_SHARE`]).
     fn build(postings: &Postings, norms: &[f64]) -> Option<Self> {
         Self::build_within(postings, norms, CELLS_MAX_SHARE)
     }
@@ -452,8 +453,26 @@ impl Cells {
         let mut offsets = Vec::with_capacity(n_features + 1);
         offsets.push(0usize);
         let mut chunk_starts = Vec::with_capacity(postings.chunks.len());
-        let mut keys: Vec<u16> = Vec::new();
-        let mut greatest: Vec<f32> = Vec::new();
+        // The cells are counted first, which reads only the documents' low bits: where they do
+        // not pay, they are not built.
+        let mut n_cells = 0usize;
+        for feature in 0..n_features {
+            let list = postings.get(feature)?;
+            for index in 0..list.chunks.len() {
+                let docs = &list.docs[list.chunk_range(index)];
+                n_cells += usize::from(!docs.is_empty())
+                    + docs
+                        .windows(2)
+                        .filter(|pair| pair[0] >> CELL_BITS != pair[1] >> CELL_BITS)
+                        .count();
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        if n_cells as f64 > max_share * postings.docs.len() as f64 {
+            return None;
+        }
+        let mut keys: Vec<u16> = Vec::with_capacity(n_cells);
+        let mut greatest: Vec<f32> = Vec::with_capacity(n_cells);
         for feature in 0..n_features {
             let list = postings.get(feature)?;
             for index in 0..list.chunks.len() {
@@ -498,17 +517,12 @@ impl Cells {
             }
             offsets.push(keys.len());
         }
-        #[allow(clippy::cast_precision_loss)]
-        let pays = keys.len() as f64 <= max_share * postings.docs.len() as f64;
-        pays.then(|| {
-            keys.shrink_to_fit();
-            greatest.shrink_to_fit();
-            Self {
-                offsets,
-                chunk_starts,
-                keys,
-                greatest,
-            }
+        debug_assert_eq!(keys.len(), n_cells);
+        Some(Self {
+            offsets,
+            chunk_starts,
+            keys,
+            greatest,
         })
     }
 }
