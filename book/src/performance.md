@@ -29,9 +29,9 @@ For the same measurements of the Python `tfidf_matcher`, see
 
 | Corpus | Build, 18 threads | Build, 1 thread | Matcher | Index alone | Peak of the build |
 |---|---:|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 11 ms | 28 ms | 2.5 MB | 1.7 MB | 5.6 MB |
-| 99,756 names (2.3 MB) | 46 ms | 138 ms | 11.4 MB | 7.4 MB | 26 MB |
-| 985,694 names (23 MB) | 0.46 s | 1.40 s | 110 MB | 72 MB | 253 MB |
+| 19,989 names (0.5 MB of text) | 11 ms | 21 ms | 2.5 MB | 1.7 MB | 5.6 MB |
+| 99,756 names (2.3 MB) | 44 ms | 105 ms | 11.4 MB | 7.4 MB | 26 MB |
+| 985,694 names (23 MB) | 0.43 s | 1.02 s | 110 MB | 72 MB | 253 MB |
 
 - *Matcher*: the heap the built matcher holds, the corpus strings included.
 - *Index alone*: the same after `discard_haystack`.

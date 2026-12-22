@@ -762,3 +762,62 @@ fn the_cell_bounds_are_made_at_the_build_and_at_the_read() {
         }
     }
 }
+
+/// A string has the same n-grams in whatever Unicode form it comes, so a copy of a document scores
+/// 1 however it is encoded; and the case distinctions lowercasing leaves are folded.
+#[test]
+fn one_string_in_any_form_scores_one() {
+    use unicode_normalization::UnicodeNormalization;
+    let nfc_nfd = |s: &str| -> (String, String) { (s.nfc().collect(), s.nfd().collect()) };
+    let mut pairs: Vec<(String, String)> = [
+        "José Martí",
+        "Müller",
+        "Ёлкин Йошкин",
+        "김정은",
+        "Οδυσσέας",
+        "Nguyễn Tấn Dũng",
+    ]
+    .iter()
+    .map(|s| nfc_nfd(s))
+    .collect();
+    for (document, query) in [
+        ("ﬁnn", "finn"),
+        ("ＰＵＴＩＮ", "putin"),
+        ("Straße", "STRASSE"),
+        ("GROẞ", "gross"),
+        ("Οδυσσευς", "ΟΔΥΣΣΕΥΣ"),
+        ("x²", "x2"),
+    ] {
+        pairs.push((document.to_owned(), query.to_owned()));
+    }
+    for n in [2, 3] {
+        for (document, query) in &pairs {
+            let matcher = TFIDFMatcher::new([document.as_str(), "Joe Biden"], n).unwrap();
+            assert_eq!(
+                TFIDFMatcher::text_into_ngrams(document, n),
+                TFIDFMatcher::text_into_ngrams(query, n),
+                "{document:?} {query:?}"
+            );
+            let found = matcher.find(query, 1).unwrap();
+            assert_eq!(found.matches[0].confidence, 1.0, "{document:?} {query:?}");
+        }
+    }
+    // A spacing diaeresis is a space and a combining mark in NFKD: it separates words, and the
+    // mark is not a word of its own.
+    assert_eq!(TFIDFMatcher::text_into_ngrams("a¨b", 2), "_a a_ _b b_");
+}
+
+/// Normalizing is idempotent, character by character: a text already normalized has the same
+/// n-grams as the text it was made of.
+#[test]
+fn normalizing_twice_is_normalizing_once() {
+    for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+        let once = TFIDFMatcher::normalize(c.encode_utf8(&mut [0; 4]));
+        assert_eq!(
+            TFIDFMatcher::normalize(&once),
+            once,
+            "{c:?} U+{:04X}",
+            c as u32
+        );
+    }
+}

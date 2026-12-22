@@ -5,9 +5,15 @@ into weighted vectors, and the vectors compared by the angle between them.
 
 ## 1. Normalization
 
-Each string is converted to Unicode [NFKD](https://unicode.org/reports/tr15/) and lowercased. NFKD
-splits accented letters into a base letter and a combining mark (`é` → `e` + `◌́`) and turns
-compatibility characters into their plain forms (`ﬁ` → `fi`, full-width `Ａ` → `A`).
+Each string is converted to Unicode [NFKD](https://unicode.org/reports/tr15/) and lowercased,
+before it is cut into words and n-grams. NFKD splits accented letters into a base letter and a
+combining mark (`é` → `e` + `◌́`) and turns compatibility characters into their plain forms
+(`ﬁ` → `fi`, full-width `Ａ` → `A`, `²` → `2`). So a string has the same n-grams in whatever
+Unicode form it comes — `é` as one character, or as `e` and an accent, as macOS writes file
+names — and a copy of a document scores 1 either way.
+
+Lowercasing leaves two distinctions of case, which are folded as well: `ß` is read as `ss`
+(`Straße` is `STRASSE`), and the Greek final `ς` as `σ` (`Οδυσσευς` is `ΟΔΥΣΣΕΥΣ`).
 
 The combining marks are **kept**: `José` is `jose` plus an accent character, and its n-grams
 differ from those of `Jose`. See [Preparing the input](preparing-input.md#diacritics) for what to

@@ -58,7 +58,7 @@ For 985,694 names, with MessagePack:
 | With the strings | 96 MB | 0.05 s | 0.04 s |
 | After `discard_haystack` | 71 MB | 0.04 s | 0.02 s |
 
-Reading is about ten times faster than building the matcher again (0.46 s on 18 cores, 1.40 s on
+Reading is about ten times faster than building the matcher again (0.43 s on 18 cores, 1.02 s on
 one). The file compresses well if size matters more than load time.
 
 ## Shared corpora
@@ -77,4 +77,5 @@ an error rather than read partly.
 
 A file that still reads is not always still right. Up to 0.3.0 only whitespace separated words,
 so an index built then holds the n-grams of `putin,` and `jean-pierre` as single words, while
-queries are now split at the punctuation: build such an index again.
+queries are now split at the punctuation; and text was cut into n-grams before it was
+normalized, so the n-grams of `é`, `ß` or `ﬁ` were not those made now. Build such an index again.

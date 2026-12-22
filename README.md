@@ -27,8 +27,9 @@ an index, and how the matcher works inside.
 - Compute cosine similarity between query strings and the corpus
 - Retrieve top‑k matches with confidence scores ∈ `[0,1]`
 - Expose feature indices for deeper analysis
-- A query equal to a document scores exactly 1; punctuation separates words as whitespace does
-  (`PUTIN, Vladimir` is `Putin Vladimir`)
+- A query equal to a document scores exactly 1, in whatever Unicode form either comes (NFKD,
+  lowercase, `ß` as `ss`); punctuation separates words as whitespace does (`PUTIN, Vladimir` is
+  `Putin Vladimir`)
 - Choose how a query is weighted: by the idf of the corpus (the default) or by its counts alone,
   for a matcher that only picks candidates for another scorer
 - With the `serde` feature, write a fitted matcher out and read it back, so a large corpus is
@@ -151,9 +152,9 @@ Building the matcher, and the heap it holds (the corpus strings included, and wi
 
 | Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings | Peak of the build |
 |---|---:|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 11 ms | 28 ms | 2.5 MB | 1.7 MB | 5.6 MB |
-| 99,756 names (2.3 MB) | 46 ms | 138 ms | 11.4 MB | 7.4 MB | 26 MB |
-| 985,694 names (23 MB) | 0.46 s | 1.40 s | 110 MB | 72 MB | 253 MB |
+| 19,989 names (0.5 MB of text) | 11 ms | 21 ms | 2.5 MB | 1.7 MB | 5.6 MB |
+| 99,756 names (2.3 MB) | 44 ms | 105 ms | 11.4 MB | 7.4 MB | 26 MB |
+| 985,694 names (23 MB) | 0.43 s | 1.02 s | 110 MB | 72 MB | 253 MB |
 
 ```sh
 cargo bench --bench names -- --save-baseline before   # then, after a change:

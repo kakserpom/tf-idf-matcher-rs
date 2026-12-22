@@ -25,7 +25,7 @@ The two are not the same algorithm, so they do not give the same matches:
 |---|---|---|
 | N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends |
 | Word order | partly kept (n-grams across words) | ignored |
-| Normalization | lowercase; removes `,` `-` `.` `/` | NFKD and lowercase; every character other than a letter or digit separates words |
+| Normalization | lowercase; removes `,` `-` `.` `/` | NFKD and lowercase, `ß` as `ss`, `ς` as `σ`; every character other than a letter or digit separates words |
 | Query weights | idf of the corpus | idf of the corpus (the default), or the counts alone |
 | Search | every document scored, as a sparse matrix product | inverted index; only documents sharing an n-gram, with pruning |
 | API | `matcher(queries, corpus)` builds the index and answers all queries in one call | the index is built once and kept |
@@ -60,15 +60,15 @@ cores.
 
 | Corpus | Python | Rust, 1 thread | Rust, 18 threads |
 |---|---:|---:|---:|
-| 19,989 | 0.11 s | 0.03 s | 0.02 s |
-| 99,756 | 0.48 s | 0.14 s | 0.05 s |
-| 985,694 | 4.6 s | 1.40 s | 0.47 s |
+| 19,989 | 0.11 s | 0.03 s | 0.01 s |
+| 99,756 | 0.48 s | 0.11 s | 0.05 s |
+| 985,694 | 4.6 s | 1.07 s | 0.47 s |
 
 Each figure is a single build in a fresh process, timed the same way for both; the medians of
 repeated builds in [Performance](performance.md#building) are a little lower.
 
 As one call of `matcher()` — building the index and answering the 200 queries — Python
-takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.04 s, 0.07 s and 0.67 s with
+takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.03 s, 0.07 s and 0.66 s with
 the queries on one thread.
 
 ## Memory

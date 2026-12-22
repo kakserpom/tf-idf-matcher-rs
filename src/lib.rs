@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::cmp::Ordering::Equal;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 #[cfg(feature = "serde")]
@@ -920,15 +921,36 @@ impl PartialOrd for Scored {
 }
 
 impl TFIDFMatcher {
+    /// `text` as its n-grams are made of it: in NFKD, so that one string has the same n-grams in
+    /// whatever form it comes (`é` as one character or as `e` and an accent, `ﬁ` or `fi`),
+    /// lowercased, and with what lowercasing leaves of case folded: `ß` is `ss`, and the final
+    /// `ς` is `σ`.
+    fn normalize(text: &str) -> String {
+        let mut normalized = String::with_capacity(text.len());
+        for c in text.nfkd().flat_map(char::to_lowercase) {
+            match c {
+                'ß' => normalized.push_str("ss"),
+                'ς' => normalized.push('σ'),
+                c => normalized.push(c),
+            }
+        }
+        normalized
+    }
+
     /// The words of `text`: its runs of letters and digits (with the combining marks that go with
     /// them). Whitespace, punctuation and symbols all separate words, so `PUTIN, Vladimir` and
-    /// `Putin Vladimir` are the same two words, and so are `Jean-Pierre` and `Jean Pierre`.
+    /// `Putin Vladimir` are the same two words, and so are `Jean-Pierre` and `Jean Pierre`. A
+    /// combining mark with no letter before it (as of `¨`, a space and a diaeresis in NFKD) is
+    /// left out.
     fn words(text: &str) -> impl Iterator<Item = &str> {
         text.split(|c: char| !(c.is_alphanumeric() || is_combining_mark(c)))
+            .map(|word| word.trim_start_matches(is_combining_mark))
             .filter(|word| !word.is_empty())
     }
 
+    /// The n-grams of `text` (see [`Self::normalize`] and [`Self::words`]), separated by spaces.
     fn text_into_ngrams(text: &str, n: usize) -> String {
+        let text = &Self::normalize(text);
         // Pre-calculate capacity: text length + underscores + 2 boundary chars
         let word_count = Self::words(text).count();
         let estimated_len = text.len() + word_count.saturating_sub(1) + 2;
@@ -942,7 +964,7 @@ impl TFIDFMatcher {
                 chars.push('_');
             }
             first = false;
-            chars.extend(word.chars().flat_map(char::to_lowercase));
+            chars.extend(word.chars());
         }
         chars.push('_');
 

@@ -8,7 +8,7 @@ up to you, and much of the quality of the matches comes from it. The rule for ev
 ## Diacritics
 
 NFKD keeps accents as separate combining characters, so `José Martí` and `Jose Marti` share only
-some of their n-grams — 0.45 with trigrams. If an accent should not make a difference, remove the
+some of their n-grams — 0.79 with trigrams. If an accent should not make a difference, remove the
 combining marks:
 
 ```rust
@@ -23,8 +23,8 @@ assert_eq!(fold("Ёлкин"), "Елкин");
 ```
 
 This also folds `ё` into `е` and `й` into `и` — check whether that is what you want for your
-language. Letters that are not a base letter with a mark (`ø`, `ł`, `ß`, `æ`) are left as they are;
-map them yourself if they should match `o`, `l`, `ss`, `ae`.
+language. Letters that are not a base letter with a mark (`ø`, `ł`, `æ`) are left as they are;
+map them yourself if they should match `o`, `l`, `ae`. (`ß` the matcher already reads as `ss`.)
 
 ## Punctuation
 

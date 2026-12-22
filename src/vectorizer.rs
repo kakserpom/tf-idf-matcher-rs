@@ -5,9 +5,8 @@
 //! [`crate::TFIDFMatcher::text_into_ngrams`]), so the vectorizer boils down to: build a
 //! token -> feature-index vocabulary, then map documents to a sparse TF-IDF matrix.
 //!
-//! The numerics follow linfa's defaults for the corpus:
-//! * document strings are NFKD-normalized then lowercased before tokenizing (`normalize` +
-//!   `convert_to_lowercase`);
+//! The tokens come normalized (see [`crate::TFIDFMatcher::text_into_ngrams`]), and are split on
+//! whitespace as they are. The IDF follows linfa's default for the corpus:
 //! * the IDF uses the `Smooth` method, `ln((1 + n) / (1 + df)) + 1`, over the corpus.
 //!
 //! Only the vocabulary is kept. A query is turned into its [feature
@@ -21,7 +20,6 @@
 #[cfg(test)]
 use sprs::{CompressedStorage, CsMat, CsVec};
 use std::collections::HashMap;
-use unicode_normalization::UnicodeNormalization;
 
 /// Smooth inverse document frequency, matching linfa's `TfIdfMethod::Smooth`.
 // Document counts and frequencies are small integers; f64 represents them exactly here.
@@ -49,12 +47,6 @@ fn smooth_idf(n: usize, df: usize) -> f64 {
     ((1.0 + n as f64) / (1.0 + df as f64)).ln() + 1.0
 }
 
-/// NFKD-normalize then lowercase, matching linfa's `transform_string` with both `normalize` and
-/// `convert_to_lowercase` enabled (the defaults the matcher relied on).
-fn normalize_document(s: &str) -> String {
-    s.nfkd().collect::<String>().to_lowercase()
-}
-
 /// A fitted TF-IDF vectorizer holding only the learned vocabulary.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -76,8 +68,7 @@ impl Vectorizer {
     {
         let mut vocabulary: HashMap<String, usize> = HashMap::new();
         for doc in docs {
-            let normalized = normalize_document(doc.as_ref());
-            for token in normalized.split_whitespace() {
+            for token in doc.as_ref().split_whitespace() {
                 let next = vocabulary.len();
                 vocabulary.entry(token.to_owned()).or_insert(next);
             }
@@ -121,10 +112,7 @@ impl Vectorizer {
         let mut start = 0;
         while start < n_docs {
             let end = (start + CHUNK).min(n_docs);
-            let normalized: Vec<String> = (start..end)
-                .into_par_iter()
-                .map(|i| normalize_document(&doc(i)))
-                .collect();
+            let normalized: Vec<String> = (start..end).into_par_iter().map(&doc).collect();
             for tokens in &normalized {
                 for token in tokens.split_whitespace() {
                     if !fitted.vocabulary.contains_key(token) {
@@ -188,11 +176,10 @@ impl Vectorizer {
         self.vocabulary.len()
     }
 
-    /// The features of `doc` (whitespace-separated tokens, before normalization) that the
-    /// vocabulary has, ascending, with their counts. Tokens it does not have are left out.
+    /// The features of `doc` (whitespace-separated tokens) that the vocabulary has, ascending,
+    /// with their counts. Tokens it does not have are left out.
     pub(crate) fn feature_counts(&self, doc: &str) -> Vec<(usize, u32)> {
-        let normalized = normalize_document(doc);
-        let mut ids: Vec<usize> = normalized
+        let mut ids: Vec<usize> = doc
             .split_whitespace()
             .filter_map(|token| self.vocabulary.get(token).copied())
             .collect();
@@ -229,9 +216,8 @@ impl Vectorizer {
         let mut rows: Vec<(Vec<usize>, Vec<f64>)> = Vec::new();
 
         for doc in docs {
-            let normalized = normalize_document(doc.as_ref());
             let mut touched: Vec<usize> = Vec::new();
-            for token in normalized.split_whitespace() {
+            for token in doc.as_ref().split_whitespace() {
                 if let Some(&idx) = self.vocabulary.get(token) {
                     if counts[idx] == 0 {
                         touched.push(idx);
