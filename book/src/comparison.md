@@ -26,7 +26,7 @@ The two are not the same algorithm, so they do not give the same matches:
 | N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends |
 | Word order | partly kept (n-grams across words) | ignored |
 | Normalization | lowercase; removes `,` `-` `.` `/` | NFKD and lowercase; every character other than a letter or digit separates words |
-| Query weights | idf of the corpus | idf of the corpus |
+| Query weights | idf of the corpus | idf of the corpus (the default), or the counts alone |
 | Search | every document scored, as a sparse matrix product | inverted index; only documents sharing an n-gram, with pruning |
 | API | `matcher(queries, corpus)` builds the index and answers all queries in one call | the index is built once and kept |
 

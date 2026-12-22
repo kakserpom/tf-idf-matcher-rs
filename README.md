@@ -27,6 +27,10 @@ an index, and how the matcher works inside.
 - Compute cosine similarity between query strings and the corpus
 - Retrieve top‑k matches with confidence scores ∈ `[0,1]`
 - Expose feature indices for deeper analysis
+- A query equal to a document scores exactly 1; punctuation separates words as whitespace does
+  (`PUTIN, Vladimir` is `Putin Vladimir`)
+- Choose how a query is weighted: by the idf of the corpus (the default) or by its counts alone,
+  for a matcher that only picks candidates for another scorer
 - With the `serde` feature, write a fitted matcher out and read it back, so a large corpus is
   indexed once and not at every start (the inverted index goes out as byte strings; use a format
   with a bytes type, such as MessagePack or bincode)
@@ -61,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Query: {}", result.needle);
     for entry in result.matches {
         println!(
-            "  Match: {} (index {}) – {:.2}% confidence",
+            "  Match: {} (index {}) – confidence {:.2}",
             entry.haystack, entry.haystack_idx, entry.confidence
         );
     }
@@ -72,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for Needle { needle, matches } in results {
         println!("Query: {}", needle);
         for m in matches {
-            println!("  {}: {:.2}%", m.haystack, m.confidence);
+            println!("  {}: {:.2}", m.haystack, m.confidence);
         }
     }
 
@@ -102,12 +106,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   cut would run through documents of one similarity (the same words in another order, say), all
   of them are returned, up to `at_most` matches in all.
 
+- `with_query_weighting(self, weighting: QueryWeighting)` / `set_query_weighting(&mut self, ..)`  
+  How a query's n‑grams are weighted: `QueryWeighting::CorpusIdf` (the default — as a document's
+  are, so a copy of a document scores 1) or `QueryWeighting::Count` (by their counts alone; the
+  idf weighs in on the document's side only). The index is the same for either, and the choice is
+  saved with the matcher. See
+  [the book](https://kakserpom.github.io/tf-idf-matcher-rs/how-it-works.html#weighting-the-query-by-its-counts).
+
 - `prepare(&self)`  
   Makes ready what the first search of a large corpus would otherwise make (see below), e.g.
   after a matcher is read back with `serde`.
 
 - `find_many(&self, needles: Vec<&str>, top_k: usize)`  
-  Returns a vector of `Needle` structs, one per query string.
+  Returns a vector of `Needle` structs, one per query string: `find` for each, so a query's
+  matches do not depend on the other queries.
 
 - `features(&self, needle: &str)`  
   Returns the indices of active TF-IDF features for a given query.

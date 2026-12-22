@@ -47,6 +47,10 @@ every score.
 are made again on the first search; `prepare()` makes them right away, so the first request is not
 the slow one. See [Concurrency](concurrency.md#the-first-search-of-a-large-corpus).
 
+The [query weighting](how-it-works.md#weighting-the-query-by-its-counts) is saved with the
+matcher. An index saved before it was a choice has none and weights queries by the idf of the
+corpus.
+
 ## Size and speed
 
 For 985,694 names, with MessagePack:
@@ -72,3 +76,7 @@ The serialized form is an internal layout and can change between versions of the
 saved index as a cache: store the crate version with it, and build the index again from the
 corpus when the version differs or the file cannot be read. A truncated file is rejected with
 an error rather than read partly.
+
+A file that still reads is not always still right. Up to 0.3.0 only whitespace separated words,
+so an index built then holds the n-grams of `putin,` and `jean-pierre` as single words, while
+queries are now split at the punctuation: build such an index again.

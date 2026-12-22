@@ -27,6 +27,12 @@ and the queries before matching; see [Preparing the input](preparing-input.md#di
 The query has no n-gram in common with the corpus — for example, it is empty, or in another
 script. `matcher.features(query).is_empty()` tells you this up front.
 
+## Why does an exact copy not score 1?
+
+The matcher was set to weight queries by their counts (`QueryWeighting::Count`). A copy is then
+still the best match, but a little below 1. With the default weighting a copy scores exactly 1;
+see [How matching works](how-it-works.md#weighting-the-query-by-its-counts).
+
 ## What confidence counts as a match?
 
 It depends on your corpus and on what a wrong match costs you. Measure it on a sample of queries

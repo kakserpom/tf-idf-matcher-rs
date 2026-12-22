@@ -80,6 +80,23 @@ let results: Vec<_> = queries
     .collect();
 ```
 
+## Query weighting
+
+By default a query's n-grams are weighted as a document's are, by the idf of the corpus, and a
+copy of a document scores 1. `with_query_weighting(QueryWeighting::Count)` weights them by their
+counts alone; it applies to `find`, `find_with_ties` and `find_many` alike. See
+[How matching works](how-it-works.md#weighting-the-query-by-its-counts) for what changes and
+when to choose it.
+
+```rust
+use tf_idf_matcher::{QueryWeighting, TFIDFMatcher};
+
+let mut matcher = TFIDFMatcher::new(["Vladimir Putin", "Joe Biden"], 3)?;
+assert_eq!(matcher.query_weighting(), QueryWeighting::CorpusIdf);
+matcher.set_query_weighting(QueryWeighting::Count);
+# Ok::<(), tf_idf_matcher::MatcherError>(())
+```
+
 ## `features`
 
 ```rust

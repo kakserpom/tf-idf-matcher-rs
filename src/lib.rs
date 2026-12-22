@@ -82,9 +82,10 @@ pub enum QueryWeighting {
     #[default]
     CorpusIdf,
     /// By its count alone: the idf weighs in once, on the document's side. A copy of a document
-    /// scores a little below 1 — the more below, the more its n-grams differ in rarity — and
-    /// a misspelt query ranks the document it misspells a little higher than with
-    /// [`Self::CorpusIdf`].
+    /// scores a little below 1 — the more below, the more its n-grams differ in rarity. For a
+    /// matcher that only picks the candidates another scorer compares: on some corpora it keeps
+    /// a misspelt name among the first where [`Self::CorpusIdf`] does not, on others the two
+    /// rank alike.
     Count,
 }
 
