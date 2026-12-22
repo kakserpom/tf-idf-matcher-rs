@@ -98,6 +98,7 @@ pub enum QueryWeighting {
 /// query.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(from = "Saved"))]
 pub struct TFIDFMatcher {
     /// The corpus; shared by the matchers built on it with [`Self::from_shared`].
     #[cfg_attr(feature = "serde", serde(with = "persist::corpus"))]
@@ -117,10 +118,52 @@ pub struct TFIDFMatcher {
     /// which then weights them by the corpus's idf.
     #[cfg_attr(feature = "serde", serde(default))]
     query_weighting: QueryWeighting,
-    /// The cell bounds of the blocked scorer (see [`Cells`]), made of the postings at the first
-    /// search that can use them; `None` inside for a corpus they do not pay for.
+    /// The cell bounds of the blocked scorer (see [`Cells`]), made of the postings when the
+    /// matcher is built and when it is read back (they are not saved); `None` for a corpus the
+    /// blocked scorer does not search or they do not pay for.
     #[cfg_attr(feature = "serde", serde(skip))]
-    cells: std::sync::OnceLock<Option<Cells>>,
+    cells: Option<Cells>,
+}
+
+/// A matcher as it is saved: [`TFIDFMatcher`] without what is made of the rest when it is read
+/// back. Its fields are those `TFIDFMatcher` writes, in their order.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct Saved {
+    #[serde(with = "persist::corpus")]
+    haystack: Arc<[Box<str>]>,
+    fitted: Vectorizer,
+    postings: Postings,
+    #[serde(with = "persist::packed")]
+    haystack_norm: Vec<f64>,
+    n_docs: usize,
+    ngram_length: usize,
+    positive_weights: bool,
+    #[serde(default)]
+    query_weighting: QueryWeighting,
+}
+
+#[cfg(feature = "serde")]
+impl From<Saved> for TFIDFMatcher {
+    fn from(saved: Saved) -> Self {
+        let cells = Cells::of(
+            &saved.postings,
+            &saved.haystack_norm,
+            saved.n_docs,
+            saved.positive_weights,
+        );
+        Self {
+            haystack: saved.haystack,
+            fitted: saved.fitted,
+            postings: saved.postings,
+            haystack_norm: saved.haystack_norm,
+            n_docs: saved.n_docs,
+            ngram_length: saved.ngram_length,
+            positive_weights: saved.positive_weights,
+            query_weighting: saved.query_weighting,
+            cells,
+        }
+    }
 }
 
 /// Per-thread scratch for the sparse score accumulator, reused across queries so scoring allocates
@@ -386,6 +429,19 @@ struct Cells {
 impl Cells {
     /// The cells of `postings` over documents of the norms `norms`; `None` where they are too
     /// many to pay (see [`CELLS_MAX_SHARE`]).
+    /// The cells of a matcher's postings, where its searches use them: a corpus the blocked
+    /// scorer searches (see `TFIDFMatcher::top_k_matches`), and one they pay for.
+    fn of(
+        postings: &Postings,
+        norms: &[f64],
+        n_docs: usize,
+        positive_weights: bool,
+    ) -> Option<Self> {
+        (n_docs > SCAN_MAX_DOCS && positive_weights)
+            .then(|| Self::build(postings, norms))
+            .flatten()
+    }
+
     fn build(postings: &Postings, norms: &[f64]) -> Option<Self> {
         Self::build_within(postings, norms, CELLS_MAX_SHARE)
     }
@@ -980,6 +1036,7 @@ impl TFIDFMatcher {
             .all(|(id, count)| weight(id, count) > 0.0);
         let postings = Postings::from_rows(&rows, &doc_freqs, weight);
         drop(rows);
+        let cells = Cells::of(&postings, &haystack_norm, n_docs, positive_weights);
         Ok(Self {
             haystack,
             fitted,
@@ -989,7 +1046,7 @@ impl TFIDFMatcher {
             ngram_length,
             positive_weights,
             query_weighting: QueryWeighting::default(),
-            cells: std::sync::OnceLock::new(),
+            cells,
         })
     }
 
@@ -1084,10 +1141,7 @@ impl TFIDFMatcher {
         q_norm: f64,
         limit: Limit,
     ) -> Vec<MatchEntry<'a>> {
-        let cells = self
-            .cells
-            .get_or_init(|| Cells::build(&self.postings, &self.haystack_norm))
-            .as_ref();
+        let cells = self.cells.as_ref();
         let features = self.query_features(needle_v, q_norm, cells);
         let mut top = Top::new(limit);
         BLOCK_SCRATCH.with(|cell| {
@@ -1295,15 +1349,13 @@ impl TFIDFMatcher {
         })
     }
 
-    /// Makes ready what the first search of a large corpus would otherwise make: the cell
-    /// bounds by which the searches pass over documents that cannot be among the best. A
-    /// fraction of a second for millions of documents; nothing for a small corpus.
-    pub fn prepare(&self) {
-        if self.n_docs > SCAN_MAX_DOCS && self.positive_weights {
-            self.cells
-                .get_or_init(|| Cells::build(&self.postings, &self.haystack_norm));
-        }
-    }
+    /// Does nothing: what it made ready — the cell bounds of a large corpus — is now made when
+    /// the matcher is built and when it is read back.
+    #[deprecated(
+        since = "0.4.0",
+        note = "a matcher is ready to search once built or read back; the call can be removed"
+    )]
+    pub fn prepare(&self) {}
 
     /// Finds the top-k matches for a single needle string.
     ///

@@ -62,4 +62,4 @@ The steps in 1 run on rayon's global pool; the rest is sequential.
 With the `serde` feature, each flat array is written as one little-endian byte string, so a format
 with a bytes type writes and reads it in one copy. `usize` values are always written as 8 bytes,
 so a file is portable between 32- and 64-bit platforms. The cell bounds described in the next
-chapter are not written; they are made again on the first search or by `prepare()`.
+chapter are not written; they are made again as the matcher is read.

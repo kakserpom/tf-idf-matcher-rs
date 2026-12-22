@@ -34,18 +34,16 @@ fn save(matcher: &TFIDFMatcher, path: &str) -> Result<(), Box<dyn std::error::Er
 
 fn load(path: &str) -> Result<TFIDFMatcher, Box<dyn std::error::Error>> {
     let file = BufReader::new(File::open(path)?);
-    let matcher: TFIDFMatcher = rmp_serde::from_read(file)?;
-    matcher.prepare();
-    Ok(matcher)
+    Ok(rmp_serde::from_read(file)?)
 }
 ```
 
 A matcher read back gives exactly the same results as the one written out, to the last bit of
 every score.
 
-`prepare()` after loading is optional: some structures used for large corpora are not saved and
-are made again on the first search; `prepare()` makes them right away, so the first request is not
-the slow one. See [Concurrency](concurrency.md#the-first-search-of-a-large-corpus).
+A matcher read back is ready to search. Some structures used for large corpora (see
+[Scoring large corpora](internals-scoring.md)) are not saved; they are made again as the matcher
+is read — some tens of milliseconds for millions of documents, within the read.
 
 The [query weighting](how-it-works.md#weighting-the-query-by-its-counts) is saved with the
 matcher. An index saved before it was a choice has none and weights queries by the idf of the

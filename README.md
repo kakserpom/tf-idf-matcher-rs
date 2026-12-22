@@ -113,10 +113,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   saved with the matcher. See
   [the book](https://kakserpom.github.io/tf-idf-matcher-rs/how-it-works.html#weighting-the-query-by-its-counts).
 
-- `prepare(&self)`  
-  Makes ready what the first search of a large corpus would otherwise make (see below), e.g.
-  after a matcher is read back with `serde`.
-
 - `find_many(&self, needles: Vec<&str>, top_k: usize)`  
   Returns a vector of `Needle` structs, one per query string: `find` for each, so a query's
   matches do not depend on the other queries.
@@ -132,7 +128,7 @@ rest of the corpus must reach. Where the documents next to each other are alike 
 corpus of names — the matcher keeps, for each n‑gram, the most it can add to a similarity within
 each run of 32 documents; a run whose bound is below the floor is not read at all. On a sorted
 corpus of 2.8 million names that leaves about 3% of the runs to read. The bounds are made at the
-first search (or by `prepare`), are not serialized, and are kept only where the corpus is in
+build, and again when a saved matcher is read (they are not serialized), and are kept only where the corpus is in
 such an order that they pay.
 
 ## Benchmarks

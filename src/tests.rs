@@ -153,14 +153,14 @@ fn blocked_scorer_matches_scan() {
     sorted.sort();
     for (corpus, with_cells) in [(corpus.clone(), false), (corpus, true), (sorted, true)] {
         for n in [2, 3] {
-            let matcher = TFIDFMatcher::new(corpus.iter().cloned(), n).unwrap();
+            let mut matcher = TFIDFMatcher::new(corpus.iter().cloned(), n).unwrap();
             assert!(matcher.positive_weights);
             // With the cell bounds whatever their share of the postings, and without them.
             let cells = with_cells
                 .then(|| super::Cells::build_within(&matcher.postings, &matcher.haystack_norm, 1.0))
                 .flatten();
             assert_eq!(cells.is_some(), with_cells);
-            matcher.cells.set(cells).unwrap();
+            matcher.cells = cells;
             for q in 0..90 {
                 let needle = if q % 3 == 0 {
                     corpus[next(corpus.len())].clone()
@@ -243,7 +243,7 @@ fn postings_round_trip_on(corpus: &[&str], wide: bool) {
             .iter()
             .map(|s| TFIDFMatcher::text_into_ngrams(s, n))
             .collect();
-        let fitted = vectorizer::Vectorizer::fit(&processed);
+        let fitted = Vectorizer::fit(&processed);
         let matrix = fitted.transform(&processed);
         let mut expected: Vec<Vec<(u32, u64)>> = vec![Vec::new(); matrix.cols()];
         for (doc, row) in matrix.outer_iterator().enumerate() {
@@ -252,10 +252,7 @@ fn postings_round_trip_on(corpus: &[&str], wide: bool) {
             }
         }
         let matcher = TFIDFMatcher::new(corpus.iter().copied(), n).unwrap();
-        assert_eq!(
-            matches!(matcher.postings.codes, super::Codes::Wide(_)),
-            wide
-        );
+        assert_eq!(matches!(matcher.postings.codes, Codes::Wide(_)), wide);
         for (feature, expected) in expected.iter().enumerate() {
             let list = matcher.postings.get(feature).unwrap();
             let decoded: Vec<(u32, u64)> = list
@@ -284,16 +281,16 @@ fn fit_transform_matches_fit_then_transform() {
         "ivan ivanovich ivanov",
     ]
     .iter()
-    .map(std::string::ToString::to_string)
+    .map(ToString::to_string)
     .collect();
     for n in [2, 3] {
         let processed: Vec<String> = corpus
             .iter()
             .map(|s| TFIDFMatcher::text_into_ngrams(s, n))
             .collect();
-        let fitted = vectorizer::Vectorizer::fit(&processed);
+        let fitted = Vectorizer::fit(&processed);
         let expected = fitted.transform(&processed);
-        let (_, actual) = vectorizer::Vectorizer::fit_transform(&processed);
+        let (_, actual) = Vectorizer::fit_transform(&processed);
         assert_eq!(expected.shape(), actual.shape(), "n={n}");
         for (e, a) in expected.outer_iterator().zip(actual.outer_iterator()) {
             assert_eq!(e.indices(), a.indices(), "n={n}");
@@ -317,7 +314,7 @@ fn from_shared_matches_new() {
     let bigrams = TFIDFMatcher::new(corpus, 2).unwrap();
     let shared = TFIDFMatcher::from_shared(bigrams.shared_haystack().clone(), 3).unwrap();
     let fresh = TFIDFMatcher::new(corpus, 3).unwrap();
-    assert!(std::sync::Arc::ptr_eq(
+    assert!(Arc::ptr_eq(
         bigrams.shared_haystack(),
         shared.shared_haystack()
     ));
@@ -425,7 +422,7 @@ fn a_matcher_read_back_matches_the_same() {
 /// kept where `top_k` cuts through them — in a small corpus and in a large one alike.
 #[test]
 fn equal_similarities_go_by_the_order_of_the_corpus() {
-    for filler in [0usize, super::SCAN_MAX_DOCS + super::BLOCK as usize] {
+    for filler in [0usize, SCAN_MAX_DOCS + BLOCK as usize] {
         // The same two words in either order: one n-gram vector, one similarity.
         let mut corpus: Vec<String> = Vec::new();
         for i in 0..filler {
@@ -446,7 +443,6 @@ fn equal_similarities_go_by_the_order_of_the_corpus() {
             .map(|(i, _)| i)
             .collect();
         let matcher = TFIDFMatcher::new(corpus.iter().cloned(), 3).unwrap();
-        matcher.prepare();
         for top_k in [1, 3, twins.len() - 1, twins.len()] {
             let found: Vec<usize> = matcher
                 .find("maria anna", top_k)
@@ -501,7 +497,7 @@ fn the_selection_keeps_every_document_as_similar_as_the_last() {
             order.swap(i, next(i + 1));
         }
         for (with_ties, expected) in [(None, &best), (Some(at_most), &with_ties)] {
-            let mut top = super::Top::new(super::Limit { top_k, with_ties });
+            let mut top = Top::new(Limit { top_k, with_ties });
             for &doc in &order {
                 top.offer(sims[doc], doc);
             }
@@ -561,7 +557,7 @@ fn an_exact_copy_has_a_similarity_of_one() {
         })
         .collect();
     // A small corpus (the scan) and one past `SCAN_MAX_DOCS` (the blocked scorer).
-    let large: Vec<String> = (0..super::SCAN_MAX_DOCS + 100)
+    let large: Vec<String> = (0..SCAN_MAX_DOCS + 100)
         .map(|i| corpus[i % corpus.len()].clone() + " " + &(i / corpus.len()).to_string())
         .collect();
     for corpus in [&corpus, &large] {
@@ -726,4 +722,43 @@ fn the_query_weighting_is_saved() {
     );
     let old: TFIDFMatcher = serde_json::from_value(json).unwrap();
     assert_eq!(old.query_weighting(), QueryWeighting::CorpusIdf);
+}
+
+/// A matcher is ready to search once it is built, and once it is read back: the cell bounds of
+/// a large corpus, which are not saved, are made at both.
+#[cfg(feature = "serde")]
+#[test]
+fn the_cell_bounds_are_made_at_the_build_and_at_the_read() {
+    // Sorted, so that the documents next to each other are alike and the bounds pay.
+    let mut large: Vec<String> = (0..SCAN_MAX_DOCS + 5_000)
+        .map(|i| {
+            format!(
+                "{}ov {} {}",
+                ["kuzn", "smirn", "zhel", "petr", "sidor"][i % 5],
+                ["ivan", "petr", "anna", "maria", "oleg", "igor", "olga"][i % 7],
+                i / 35
+            )
+        })
+        .collect();
+    large.sort();
+    let small = &large[..2_000];
+    for (corpus, with_cells) in [(&large[..], true), (small, false)] {
+        let matcher = TFIDFMatcher::new(corpus.iter().map(String::as_str), 3).unwrap();
+        assert_eq!(matcher.cells.is_some(), with_cells);
+        let packed = rmp_serde::to_vec(&matcher).unwrap();
+        let back: TFIDFMatcher = rmp_serde::from_slice(&packed).unwrap();
+        assert_eq!(back.cells.is_some(), with_cells);
+        for needle in ["kuznov ivan 12", "smirnow ana 700", "zhelov"] {
+            let key = |matcher: &TFIDFMatcher| {
+                matcher
+                    .find(needle, 30)
+                    .unwrap()
+                    .matches
+                    .iter()
+                    .map(|m| (m.haystack_idx, m.confidence.to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(key(&matcher), key(&back));
+        }
+    }
 }

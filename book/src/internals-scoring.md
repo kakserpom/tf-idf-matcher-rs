@@ -53,7 +53,7 @@ there are more cells than 40% of the postings, the bounds would cost more to rea
 and the matcher drops them; the synthetic corpus of the benchmark is in this case. On a sorted
 corpus of 2.8 million real names they leave about 3% of the cells to read.
 
-The bounds are made the first time a large corpus is searched (or by `prepare()`), take some
+The bounds are made when the matcher of a large corpus is built or read back, take some
 tens of milliseconds for millions of documents, and are not serialized.
 
 A bound is a sum taken in another order than the similarity, so it can differ from it in the last

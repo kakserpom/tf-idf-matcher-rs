@@ -77,15 +77,9 @@ on 18 cores, against 1.40 s on one. To limit it, run the build inside a pool of 
 (`rayon::ThreadPoolBuilder::new().num_threads(4).build()?.install(|| ...)`) or set the
 `RAYON_NUM_THREADS` environment variable.
 
-## The first search of a large corpus
+## The first search
 
-For a corpus of more than 32,768 documents, the first search makes some extra structures the
-later ones use (see [Scoring large corpora](internals-scoring.md)) — some tens of milliseconds for
-millions of documents. Searches that arrive at the same time wait for it. To take this out of the
-first request, call `prepare()` after building or loading the matcher:
-
-```rust
-# use tf_idf_matcher::TFIDFMatcher;
-# let matcher = TFIDFMatcher::new(vec!["Vladimir Putin"], 3).unwrap();
-matcher.prepare();
-```
+A matcher is ready once it is built or read back: nothing is left for the first search to make,
+so it takes as long as any other, and searches that arrive together do not wait for one another.
+(Up to 0.3.0 the first search of a large corpus made some structures the later ones use, and
+`prepare()` made them ahead of it; `prepare()` now does nothing and is deprecated.)
