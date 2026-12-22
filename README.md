@@ -4,6 +4,7 @@
 [![Crates.io](https://img.shields.io/crates/v/tf-idf-matcher.svg)](https://crates.io/crates/tf-idf-matcher)
 [![Documentation](https://docs.rs/tf-idf-matcher/badge.svg)](https://docs.rs/tf-idf-matcher)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Book](https://img.shields.io/badge/book-guide-blue.svg)](https://kakserpom.github.io/tf-idf-matcher-rs/)
 
 A lightweight Rust library for approximate string matching using [TF–IDF](https://en.wikipedia.org/wiki/Tf%E2%80%93idf)
 vectorization and cosine similarity. The matcher
@@ -12,6 +13,10 @@ scores to rank the closest matches in a corpus.
 
 This project is heavily inspired by the Python package [tfidf-matcher](https://pypi.org/project/tfidf-matcher/).
 The Rust implementation is more performant and more ergonomic.
+
+**[The book](https://kakserpom.github.io/tf-idf-matcher-rs/)** is a guide to the crate: how
+the scores come about, preparing the input, choosing the n-gram length, memory, threads, saving
+an index, and how the matcher works inside.
 
 ---
 
@@ -124,6 +129,23 @@ such an order that they pay.
 synthetic one of about a million documents by default — for names of the corpus slightly misspelt
 (`listed`) and for names that are not in it (`clean`). One iteration is the whole set of 200
 queries.
+
+On an Apple M5 Pro (one thread, Rust 1.100, the code after 0.3.0), the time of **one query**:
+
+| Corpus | `listed`, top 30 | `listed`, top 70 | `clean`, top 30 | `clean`, top 70 |
+|---|---:|---:|---:|---:|
+| 19,989 names | 76 µs | 83 µs | 74 µs | 80 µs |
+| 99,756 names | 109 µs | 118 µs | 97 µs | 107 µs |
+| 985,694 names | 1.02 ms | 1.03 ms | 0.92 ms | 0.93 ms |
+
+Building the matcher, and the heap it holds (the corpus strings included, and without them, after
+`discard_haystack`) and the most heap the build takes at once, beyond the input:
+
+| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings | Peak of the build |
+|---|---:|---:|---:|---:|---:|
+| 19,989 names (0.5 MB of text) | 11 ms | 28 ms | 2.5 MB | 1.7 MB | 5.6 MB |
+| 99,756 names (2.3 MB) | 46 ms | 138 ms | 11.4 MB | 7.4 MB | 26 MB |
+| 985,694 names (23 MB) | 0.46 s | 1.40 s | 110 MB | 72 MB | 253 MB |
 
 ```sh
 cargo bench --bench names -- --save-baseline before   # then, after a change:

@@ -1,0 +1,94 @@
+# How matching works
+
+A query and a document are compared in four steps: both are normalized, cut into n-grams, turned
+into weighted vectors, and the vectors compared by the angle between them.
+
+## 1. Normalization
+
+Each string is converted to Unicode [NFKD](https://unicode.org/reports/tr15/) and lowercased. NFKD
+splits accented letters into a base letter and a combining mark (`é` → `e` + `◌́`) and turns
+compatibility characters into their plain forms (`ﬁ` → `fi`, full-width `Ａ` → `A`).
+
+The combining marks are **kept**: `José` is `jose` plus an accent character, and its n-grams
+differ from those of `Jose`. See [Preparing the input](preparing-input.md#diacritics) for what to
+do about it.
+
+## 2. N-grams
+
+The string is split into **words**: runs of letters and digits, with the combining marks that go
+with them. Everything else — whitespace, punctuation, symbols — separates words and is not part of
+any n-gram, so `PUTIN, Vladimir`, `Putin Vladimir` and `putin-vladimir` are the same two words.
+The words are joined with `_`, and `_` is added at both ends. With trigrams, `Lets get rusty`
+becomes `_lets_get_rusty_` and gives
+
+```text
+_le let ets ts_   _ge get et_   _ru rus ust sty ty_
+```
+
+The `_` marks the start and the end of a word, so `_ru` says "a word starting with *ru*". The
+n-grams that would run across two words (`s_g`) are left out — with bigrams there are none, as
+`s_` and `_g` already end and start a word. So:
+
+- **Word order does not matter.** `Putin Vladimir` and `Vladimir Putin` have the same n-grams.
+- A word counts no matter where in the string it is.
+
+A document is the *multiset* of its n-grams: an n-gram that occurs twice counts twice.
+
+`TFIDFMatcher::features` returns the n-grams of a query that the corpus also has (as feature
+indices), which is useful to see why something did or did not match.
+
+## 3. Weights
+
+Each n-gram of the corpus is a dimension, and a string is a vector over them.
+
+In a **document**, an n-gram's weight is its count times its *inverse document frequency*:
+
+```text
+weight = count × idf,   idf = ln((1 + N) / (1 + df)) + 1
+```
+
+where `N` is the number of documents in the corpus and `df` the number of them that contain the
+n-gram. An n-gram found in every document gets an idf of 1; one found in a single document of a
+million gets about 14.1. So `ich` or `ov_`, which half the names of a Russian list contain, say
+little about which name it is, while `zel` says a lot.
+
+A **query** is weighted the same way, with the idf of the corpus. N-grams the corpus does not
+have are left out, as they cannot match anything. So:
+
+- **An exact copy of a document scores 1** — and so does the same name written with other
+  punctuation or in another word order, since it has the same n-grams.
+- **A query's scores depend only on the query and the corpus**, not on what else is searched at
+  the same time.
+
+## 4. Similarity
+
+The similarity of a query `q` and a document `d` is the cosine of the angle between their vectors:
+
+```text
+similarity = Σ q_f · d_f / (|q| · |d|)
+```
+
+summed over the n-grams `f` they share. It is 0 when they share nothing and 1 when the vectors
+point the same way. Dividing by the norms makes it independent of length: a long document is not
+favoured for having many n-grams.
+
+`MatchEntry::confidence` is this number rounded to two decimal places. The ranking uses the exact
+value, so two matches shown as `0.73` can still be in a definite order.
+
+## What the numbers look like
+
+On a small corpus, with trigrams:
+
+| Query | Document | Confidence |
+|---|---|---:|
+| `Vladimir Putin` | `Putin Vladimir` | 1.00 |
+| `Vladimir Putin` | `Vladimir Vladimirovich Putin` | 0.83 |
+| `vladimr putn` | `Vladimir Putin` | 0.73 |
+| `joe bidden` | `Joe Biden` | 0.94 |
+| `joe bidden` | `Joseph Robinette Biden` | 0.35 |
+| `Jose Marti` | `José Martí` | 0.45 |
+
+The scores depend on the corpus: the same pair can score differently in another corpus, because
+the idf of their n-grams is different there. So a threshold that works ("treat 0.8 and above as a
+match") has to be found on your own data — take a sample of queries whose right answers you know,
+and look at where the right and wrong matches fall.

@@ -1,0 +1,12 @@
+[book]
+title = "tf-idf-matcher"
+description = "Approximate string matching in Rust with n-gram TF-IDF and cosine similarity"
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/kakserpom/tf-idf-matcher-rs"
+edit-url-template = "https://github.com/kakserpom/tf-idf-matcher-rs/edit/master/book/{path}"
+
+[output.html.playground]
+runnable = false

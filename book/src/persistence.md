@@ -1,0 +1,74 @@
+# Saving and loading an index
+
+With the `serde` feature, `TFIDFMatcher` implements `Serialize` and `Deserialize`. A large corpus
+can then be indexed once — in a build step, or when the data changes — and loaded at every start
+instead of being indexed again.
+
+```toml
+[dependencies]
+tf-idf-matcher = { version = "0.3", features = ["serde"] }
+rmp-serde = "1.3"
+```
+
+## Choosing a format
+
+The index is a few long arrays of numbers, and the matcher writes each as a single byte string.
+Use a format with a native bytes type — [MessagePack](https://crates.io/crates/rmp-serde),
+[bincode](https://crates.io/crates/bincode), [CBOR](https://crates.io/crates/ciborium),
+[postcard](https://crates.io/crates/postcard) — which copies such a string in one go. JSON and
+other text formats work too, but write the bytes one number at a time and come out several times
+larger.
+
+## Writing and reading
+
+```rust
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
+use tf_idf_matcher::TFIDFMatcher;
+
+fn save(matcher: &TFIDFMatcher, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut file = BufWriter::new(File::create(path)?);
+    rmp_serde::encode::write(&mut file, matcher)?;
+    Ok(())
+}
+
+fn load(path: &str) -> Result<TFIDFMatcher, Box<dyn std::error::Error>> {
+    let file = BufReader::new(File::open(path)?);
+    let matcher: TFIDFMatcher = rmp_serde::from_read(file)?;
+    matcher.prepare();
+    Ok(matcher)
+}
+```
+
+A matcher read back gives exactly the same results as the one written out, to the last bit of
+every score.
+
+`prepare()` after loading is optional: some structures used for large corpora are not saved and
+are made again on the first search; `prepare()` makes them right away, so the first request is not
+the slow one. See [Concurrency](concurrency.md#the-first-search-of-a-large-corpus).
+
+## Size and speed
+
+For 985,694 names, with MessagePack:
+
+| | File | Write | Read |
+|---|---:|---:|---:|
+| With the strings | 96 MB | 0.05 s | 0.04 s |
+| After `discard_haystack` | 71 MB | 0.04 s | 0.02 s |
+
+Reading is about ten times faster than building the matcher again (0.46 s on 18 cores, 1.40 s on
+one). The file compresses well if size matters more than load time.
+
+## Shared corpora
+
+Each matcher writes its own copy of the corpus strings, and a matcher read back shares them with
+no other. If you keep several matchers over one large corpus (see
+[Memory and shared corpora](memory.md)), call `discard_haystack` before writing them, store the
+strings once on your own, and look matches up by `haystack_idx`.
+
+## Compatibility
+
+The serialized form is an internal layout and can change between versions of the crate. Treat a
+saved index as a cache: store the crate version with it, and build the index again from the
+corpus when the version differs or the file cannot be read. A truncated file is rejected with
+an error rather than read partly.

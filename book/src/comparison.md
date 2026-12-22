@@ -1,0 +1,151 @@
+# Comparison with tfidf_matcher
+
+[tfidf_matcher](https://github.com/LouisTsiattalou/tfidf_matcher) is the Python package this crate
+was inspired by. It does the same kind of matching with scikit-learn: a `TfidfVectorizer` over
+character trigrams and a brute-force `NearestNeighbors` search by cosine distance.
+
+Both were run on the same data: the corpora and the 200 + 200 queries of the
+[`names` benchmark](performance.md), written to files and read by both.
+
+| | |
+|---|---|
+| Machine | Apple M5 Pro, 18 cores |
+| Rust | `tf-idf-matcher` after 0.3.0 (queries weighted by the corpus idf, punctuation as word separators), Rust 1.100, release build |
+| Python | `tfidf_matcher` 0.3.0 (the latest release, the same code as on GitHub), Python 3.9.6, scikit-learn 1.6.1, NumPy 2.0.2, SciPy 1.13.1 |
+| Corpora | 19,989, 99,756 and 985,694 synthetic names, sorted |
+| Queries | 200 `listed` (a name of the corpus with one letter changed) and 200 `clean` (words of two different names), top 30 |
+
+Below, **Rust** is this crate, `tf-idf-matcher`, and **Python** is `tfidf_matcher`.
+
+## How the two differ
+
+The two are not the same algorithm, so they do not give the same matches:
+
+| | Python | Rust |
+|---|---|---|
+| N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends |
+| Word order | partly kept (n-grams across words) | ignored |
+| Normalization | lowercase; removes `,` `-` `.` `/` | NFKD and lowercase; every character other than a letter or digit separates words |
+| Query weights | idf of the corpus | idf of the corpus |
+| Search | every document scored, as a sparse matrix product | inverted index; only documents sharing an n-gram, with pruning |
+| API | `matcher(queries, corpus)` builds the index and answers all queries in one call | the index is built once and kept |
+
+`matcher()` builds the index again on every call. To time the index and the queries separately,
+its steps were run on their own, exactly as `matcher()` runs them.
+
+## Search
+
+The time of one query, `listed` queries; `clean` ones are up to 12% faster on both sides.
+
+| Corpus | Python, batch of 200 | Python, one at a time | Rust, 1 thread | Rust, 18 threads |
+|---|---:|---:|---:|---:|
+| 19,989 | 0.19 ms | 1.7 ms | 0.085 ms | 0.007 ms |
+| 99,756 | 0.76 ms | 6.3 ms | 0.106 ms | 0.012 ms |
+| 985,694 | 9.5 ms | 59 ms | 0.99 ms | 0.092 ms |
+
+- *Batch of 200*: all queries in one `kneighbors` call, the way `matcher()` makes it, divided by
+  200. The best of `n_jobs=-1` (the package's setting) and `n_jobs=1` is shown; at a million
+  names, `n_jobs=1` was the faster one (9.5 ms against 11.4 ms).
+- *One at a time*: one `kneighbors` call per query, as a service answering requests would make
+  them, with `n_jobs=1`. With `n_jobs=-1` it is slower still — 15 to 74 ms — because starting the
+  parallel workers costs more than the query.
+- *Rust*: `find` per query, on one thread and on 18 (rayon `par_iter`). Each query is
+  independent, so there is no batch effect: the time is the same alone or in a batch.
+
+On a million names a query takes 10 times less time than in Python's best case (a large
+batch) on one thread, 60 times less when queries come one at a time, and 100 times less on all
+cores.
+
+## Building the index
+
+| Corpus | Python | Rust, 1 thread | Rust, 18 threads |
+|---|---:|---:|---:|
+| 19,989 | 0.11 s | 0.03 s | 0.02 s |
+| 99,756 | 0.48 s | 0.14 s | 0.05 s |
+| 985,694 | 4.6 s | 1.40 s | 0.47 s |
+
+Each figure is a single build in a fresh process, timed the same way for both; the medians of
+repeated builds in [Performance](performance.md#building) are a little lower.
+
+As one call of `matcher()` — building the index and answering the 200 queries — Python
+takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.04 s, 0.07 s and 0.67 s with
+the queries on one thread.
+
+## Memory
+
+The peak resident memory of a process that answers the 400 queries:
+
+| Corpus | Python | Rust | Rust after `discard_haystack()` |
+|---|---:|---:|---:|
+| 19,989 | 298 MB | 15 MB | 6 MB |
+| 99,756 | 914 MB | 55 MB | 25 MB |
+| 985,694 | 5,739 MB | 376 MB | 148 MB |
+
+- *Python* and *Rust*: the process reads the corpus, builds the index and answers the queries.
+- *Rust after `discard_haystack()`*: the process loads an index that was built and saved
+  ([with serde](persistence.md), MessagePack) after `discard_haystack()`, and answers the queries
+  — the way a service would run, with the corpus strings kept elsewhere. It never holds the
+  strings, and does not build. A process loading an index saved with the strings peaks at 7, 30
+  and 210 MB: of the 228 MB saved at a million names, building elsewhere saves 166 MB and
+  dropping the strings 62 MB.
+
+`discard_haystack()` does not lower the peak of a process that builds the index itself: the peak
+is reached during the build, before the strings can be dropped.
+
+About 160 MB of Python's figure is the Python interpreter with scikit-learn loaded, before
+any data. Most of the rest is the search: `kneighbors` makes a dense row of distances to every
+document for each query. At a million names, the index takes about 600 MB, a single query brings
+the process to 1.5 GB, and a batch of 200 to 5.7 GB.
+
+Rust's search memory does not grow with the corpus or the batch (see
+[Memory](memory.md#memory-per-thread)); its peak is the build.
+
+## Matches
+
+For `listed` queries the right answer is known — the name the query was made from. How often each
+puts it first, in the top 10 and in the top 30:
+
+| Corpus | | First | Top 10 | Top 30 |
+|---|---|---:|---:|---:|
+| 19,989 | Python | 99.5% | 100% | 100% |
+| | Rust | 99.5% | 100% | 100% |
+| 99,756 | Python | 99.5% | 100% | 100% |
+| | Rust | 98.5% | 100% | 100% |
+| 985,694 | Python | 99.5% | 100% | 100% |
+| | Rust | 97.0% | 99.5% | 100% |
+
+Both always have the right name in the top 30. At a million names, Rust puts it second or third
+in five cases where Python has it first:
+
+- In four, another name that shares the correctly spelt words of the query scores higher than the
+  original with its misspelt word: for `Staikrud LeZEIALAOV`, `KHIALAOV Staikrud` (0.64) comes
+  before `Staikrud LUZEIALAOV` (0.63). The original has n-grams the query lacks (`luz`, `uze`) —
+  rare ones, which weigh much in its length — and the other name has fewer of them.
+- In one, `Dmumor DAIOV` and `DAIOV Dmumor` tie exactly, since word order is not seen, and the one
+  earlier in the corpus comes first; [`find_with_ties`](searching.md#find_with_ties) returns both.
+
+The n-grams that run across words keep some of the word order for Python and help it in such
+cases. One more query, `VYeAOV Khykuolo`, neither puts first: Python has the right name fifth,
+Rust fifteenth, after several names with the same given name and a surname ending in `-IAOV`.
+
+Measured on 2,000 queries of the same kind rather than 200, Rust puts the right name first for
+99.0% of them at 100,000 names and 94.9% at a million, and has it in the top 10 for 99.9% and
+99.2%.
+
+The two agree on the best match for 97–100% of the `listed` queries, and for 43–68% of the `clean`
+ones, which have no right answer and many near-equal candidates; their top 30 have 57–75% of
+their documents in common.
+
+## Summary
+
+- **Speed.** Rust answers a query 10–100 times faster on a million names, and the gap
+  grows with the corpus, because it reads only the documents that share n-grams with the query
+  while Python scores all of them. Python is closest in large batches on small
+  corpora; for queries that come one at a time it is slowest.
+- **Memory.** Rust takes about 15 times less at a million names — almost 40 times less when it
+  loads a saved index without the strings — and its memory does not grow with the batch.
+- **Matches.** Comparable: both have the right answer in the top 30 every time; Python puts it
+  first a little more often on the largest corpus, at the cost of being sensitive to word order.
+- **Use.** `tfidf_matcher` is one function for a one-off job matching two lists in a notebook.
+  `tf-idf-matcher` keeps the index, answers queries as they come, from many threads, and can save
+  the index to disk.
