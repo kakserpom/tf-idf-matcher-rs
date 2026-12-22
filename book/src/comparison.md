@@ -39,9 +39,9 @@ The time of one query, `listed` queries; `clean` ones are up to 12% faster on bo
 
 | Corpus | Python, batch of 200 | Python, one at a time | Rust, 1 thread | Rust, 18 threads |
 |---|---:|---:|---:|---:|
-| 19,989 | 0.19 ms | 1.7 ms | 0.085 ms | 0.007 ms |
+| 19,989 | 0.19 ms | 1.7 ms | 0.080 ms | 0.008 ms |
 | 99,756 | 0.76 ms | 6.3 ms | 0.106 ms | 0.012 ms |
-| 985,694 | 9.5 ms | 59 ms | 0.99 ms | 0.092 ms |
+| 985,694 | 9.5 ms | 59 ms | 1.0 ms | 0.10 ms |
 
 - *Batch of 200*: all queries in one `kneighbors` call, the way `matcher()` makes it, divided by
   200. The best of `n_jobs=-1` (the package's setting) and `n_jobs=1` is shown; at a million
@@ -78,15 +78,15 @@ The peak resident memory of a process that answers the 400 queries:
 | Corpus | Python | Rust | Rust after `discard_haystack()` |
 |---|---:|---:|---:|
 | 19,989 | 298 MB | 15 MB | 6 MB |
-| 99,756 | 914 MB | 55 MB | 25 MB |
-| 985,694 | 5,739 MB | 376 MB | 148 MB |
+| 99,756 | 914 MB | 50 MB | 16 MB |
+| 985,694 | 5,739 MB | 375 MB | 119 MB |
 
 - *Python* and *Rust*: the process reads the corpus, builds the index and answers the queries.
 - *Rust after `discard_haystack()`*: the process loads an index that was built and saved
   ([with serde](persistence.md), MessagePack) after `discard_haystack()`, and answers the queries
   — the way a service would run, with the corpus strings kept elsewhere. It never holds the
-  strings, and does not build. A process loading an index saved with the strings peaks at 7, 30
-  and 210 MB: of the 228 MB saved at a million names, building elsewhere saves 166 MB and
+  strings, and does not build. A process loading an index saved with the strings peaks at 7, 21
+  and 181 MB: of the 256 MB saved at a million names, building elsewhere saves 194 MB and
   dropping the strings 62 MB.
 
 `discard_haystack()` does not lower the peak of a process that builds the index itself: the peak
@@ -113,6 +113,10 @@ puts it first, in the top 10 and in the top 30:
 | | Rust | 98.5% | 100% | 100% |
 | 985,694 | Python | 99.5% | 100% | 100% |
 | | Rust | 97.0% | 99.5% | 100% |
+
+*Rust* is the default weighting of the query. With
+[`QueryWeighting::Count`](how-it-works.md#weighting-the-query-by-its-counts) Rust has 99.5%, 99.0%
+and 97.0% first, and the right name in the top 10 for every query at all three sizes.
 
 Both always have the right name in the top 30. At a million names, Rust puts it second or third
 in five cases where Python has it first:
@@ -142,7 +146,7 @@ their documents in common.
   grows with the corpus, because it reads only the documents that share n-grams with the query
   while Python scores all of them. Python is closest in large batches on small
   corpora; for queries that come one at a time it is slowest.
-- **Memory.** Rust takes about 15 times less at a million names — almost 40 times less when it
+- **Memory.** Rust takes about 15 times less at a million names — almost 50 times less when it
   loads a saved index without the strings — and its memory does not grow with the batch.
 - **Matches.** Comparable: both have the right answer in the top 30 every time; Python puts it
   first a little more often on the largest corpus, at the cost of being sensitive to word order.
