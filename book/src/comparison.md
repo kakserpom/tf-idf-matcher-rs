@@ -10,7 +10,7 @@ Both were run on the same data: the corpora and the 200 + 200 queries of the
 | | |
 |---|---|
 | Machine | Apple M5 Pro, 18 cores |
-| Rust | `tf-idf-matcher` after 0.3.0 (queries weighted by the corpus idf, punctuation as word separators), Rust 1.100, release build |
+| Rust | `tf-idf-matcher` 0.4.0, Rust 1.100, release build |
 | Python | `tfidf_matcher` 0.3.0 (the latest release, the same code as on GitHub), Python 3.9.6, scikit-learn 1.6.1, NumPy 2.0.2, SciPy 1.13.1 |
 | Corpora | 19,989, 99,756 and 985,694 synthetic names, sorted |
 | Queries | 200 `listed` (a name of the corpus with one letter changed) and 200 `clean` (words of two different names), top 30 |

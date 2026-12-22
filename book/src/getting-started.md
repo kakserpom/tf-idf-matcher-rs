@@ -4,7 +4,7 @@
 
 ```toml
 [dependencies]
-tf-idf-matcher = "0.3"
+tf-idf-matcher = "0.4"
 ```
 
 To save a built index to disk and load it back, enable the `serde` feature (see
@@ -12,7 +12,7 @@ To save a built index to disk and load it back, enable the `serde` feature (see
 
 ```toml
 [dependencies]
-tf-idf-matcher = { version = "0.3", features = ["serde"] }
+tf-idf-matcher = { version = "0.4", features = ["serde"] }
 ```
 
 ## Building a matcher

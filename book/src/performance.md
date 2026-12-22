@@ -1,6 +1,6 @@
 # Performance
 
-All figures are from an Apple M5 Pro (18 cores), Rust 1.100, the code of the crate after 0.3.0, on the
+All figures are from an Apple M5 Pro (18 cores), Rust 1.100, `tf-idf-matcher` 0.4.0, on the
 synthetic corpus of the `names` benchmark: personal names in the forms sanctions and PEP lists
 use (`SURNAME, Given Patronymic`, `Given SURNAME`, …), sorted and deduplicated.
 

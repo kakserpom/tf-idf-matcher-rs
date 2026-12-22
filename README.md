@@ -42,7 +42,7 @@ Add this crate to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-tf-idf-matcher = "0.3"
+tf-idf-matcher = "0.4"
 ```
 
 ## Quick Start
@@ -139,7 +139,7 @@ synthetic one of about a million documents by default — for names of the corpu
 (`listed`) and for names that are not in it (`clean`). One iteration is the whole set of 200
 queries.
 
-On an Apple M5 Pro (one thread, Rust 1.100, the code after 0.3.0), the time of **one query**:
+On an Apple M5 Pro (one thread, Rust 1.100, 0.4.0), the time of **one query**:
 
 | Corpus | `listed`, top 30 | `listed`, top 70 | `clean`, top 30 | `clean`, top 70 |
 |---|---:|---:|---:|---:|

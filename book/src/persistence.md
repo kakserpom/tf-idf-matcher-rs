@@ -6,7 +6,7 @@ instead of being indexed again.
 
 ```toml
 [dependencies]
-tf-idf-matcher = { version = "0.3", features = ["serde"] }
+tf-idf-matcher = { version = "0.4", features = ["serde"] }
 rmp-serde = "1.3"
 ```
 
