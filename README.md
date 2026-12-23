@@ -160,13 +160,13 @@ synthetic one of about a million documents by default — for names of the corpu
 (`hit`) and for names that are not in it (`miss`). One iteration is the whole set of 200
 queries.
 
-On an Apple M5 Pro (one thread, Rust 1.100, 0.4.0), the time of **one query**:
+On an Apple M5 Pro (one thread, Rust 1.100, 0.4.1), the time of **one query**:
 
 | Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 73 µs | 80 µs | 71 µs | 81 µs |
-| 99,756 names | 111 µs | 119 µs | 101 µs | 108 µs |
-| 985,694 names | 1.05 ms | 1.12 ms | 0.97 ms | 1.03 ms |
+| 19,989 names | 75 µs | 81 µs | 73 µs | 79 µs |
+| 99,756 names | 110 µs | 120 µs | 98 µs | 107 µs |
+| 985,694 names | 1.03 ms | 1.05 ms | 0.92 ms | 0.93 ms |
 
 Building the matcher, and the heap it holds — with `new`, the corpus strings included, and with
 `builder(3).keep_haystack(false)`, which never holds them. In brackets, the most heap the build

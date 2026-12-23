@@ -1,6 +1,6 @@
 # Performance
 
-All figures are from an Apple M5 Pro (18 cores), Rust 1.100, `tf-idf-matcher` 0.4.0, on the
+All figures are from an Apple M5 Pro (18 cores), Rust 1.100, `tf-idf-matcher` 0.4.1, on the
 synthetic corpus of the `names` benchmark: personal names in the forms sanctions and PEP lists
 use (`SURNAME, Given Patronymic`, `Given SURNAME`, …), sorted and deduplicated.
 
@@ -10,9 +10,9 @@ The time of one query, on one thread:
 
 | Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 73 µs | 80 µs | 71 µs | 81 µs |
-| 99,756 names | 111 µs | 119 µs | 101 µs | 108 µs |
-| 985,694 names | 1.05 ms | 1.12 ms | 0.97 ms | 1.03 ms |
+| 19,989 names | 75 µs | 81 µs | 73 µs | 79 µs |
+| 99,756 names | 110 µs | 120 µs | 98 µs | 107 µs |
+| 985,694 names | 1.03 ms | 1.05 ms | 0.92 ms | 0.93 ms |
 
 `hit` queries are names of the corpus with one letter changed; `miss` ones are made of words
 of two different names and are most likely not in the corpus. The time grows less than in
@@ -55,9 +55,9 @@ the time of a query. For the million names, with trigrams, on one thread:
 
 | Splitting | Query, `hit` | Query, `miss` | Build, 18 threads | Index, saved w/o strings |
 |---|---:|---:|---:|---:|
-| `WithinWords` (the default) | 1.00 ms | 0.91 ms | 0.27 s | 71 MB |
-| `AcrossWords` | 1.03 ms | 0.91 ms | 0.26 s | 76 MB |
-| `WholeString` | 0.74 ms | 0.63 ms | 0.24 s | 70 MB |
+| `WithinWords` (the default) | 1.02 ms | 0.91 ms | 0.27 s | 71 MB |
+| `AcrossWords` | 1.05 ms | 0.92 ms | 0.26 s | 76 MB |
+| `WholeString` | 0.76 ms | 0.64 ms | 0.24 s | 70 MB |
 
 Across words, a name has one trigram more for each pair of words next to each other, so the index
 is larger and a query reads a little more.

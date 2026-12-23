@@ -10,7 +10,7 @@ Both were run on the same data: the corpora and the 200 + 200 queries of the
 | | |
 |---|---|
 | Machine | Apple M5 Pro, 18 cores |
-| Rust | `tf-idf-matcher` 0.4.0, Rust 1.100, release build |
+| Rust | `tf-idf-matcher` 0.4.1, Rust 1.100, release build |
 | Python | `tfidf_matcher` 0.3.0 (the latest release, the same code as on GitHub), Python 3.9.6, scikit-learn 1.6.1, NumPy 2.0.2, SciPy 1.13.1 |
 | Corpora | 19,989, 99,756 and 985,694 synthetic names, sorted |
 | Queries | 200 `hit` (a name of the corpus with one letter changed) and 200 `miss` (words of two different names), top 30 |
@@ -44,7 +44,7 @@ Python, for every query. What can still differ:
   its sort. [`find_with_ties`](searching.md#find_with_ties) returns all of them.
 
 The tables below compare Rust's default with Python, and those of [the matches](#matches) have a
-row for the whole string too. Its speed is Rust's: a query of a million names takes 0.74 ms on one thread,
+row for the whole string too. Its speed is Rust's: a query of a million names takes 0.76 ms on one thread,
 against 1.0 ms within words and Python's 9.5 ms.
 
 `matcher()` builds the index again on every call. To time the index and the queries separately,
@@ -61,8 +61,8 @@ for `hit` queries; `miss` ones are up to 12% faster on both sides.
 
 | Corpus | Python | Rust |
 |---|---:|---:|
-| 19,989 | 1.7 ms | 0.080 ms |
-| 99,756 | 6.3 ms | 0.106 ms |
+| 19,989 | 1.7 ms | 0.077 ms |
+| 99,756 | 6.3 ms | 0.113 ms |
 | 985,694 | 59 ms | 1.0 ms |
 
 The time from a query to its answer, as a service answering requests one by one sees it, on one
@@ -80,9 +80,9 @@ The 200 queries answered as a batch: the time of the whole batch, divided by 200
 
 | Corpus | Python | Rust, 1 thread | Rust, 18 threads |
 |---|---:|---:|---:|
-| 19,989 | 0.19 ms | 0.080 ms | 0.008 ms |
-| 99,756 | 0.76 ms | 0.106 ms | 0.012 ms |
-| 985,694 | 9.5 ms | 1.0 ms | 0.10 ms |
+| 19,989 | 0.19 ms | 0.077 ms | 0.007 ms |
+| 99,756 | 0.76 ms | 0.113 ms | 0.011 ms |
+| 985,694 | 9.5 ms | 1.0 ms | 0.095 ms |
 
 - *Python*: all 200 queries in one `kneighbors` call, the way `matcher()` makes it. A batch is
   faster per query than one at a time, as one sparse matrix product does the work of many. The
@@ -109,7 +109,7 @@ Each figure is a single build in a fresh process, timed the same way for both; t
 repeated builds in [Performance](performance.md#building) are a little lower.
 
 As one call of `matcher()` — building the index and answering the 200 queries — Python
-takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.04 s, 0.07 s and 0.48 s with
+takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.03 s, 0.06 s and 0.45 s with
 the queries on one thread.
 
 ## Memory
