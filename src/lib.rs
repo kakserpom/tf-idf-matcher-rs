@@ -663,9 +663,11 @@ impl Cells {
     }
 }
 
-/// Documents per block of the blocked scorer: its block-local score array (64 KiB) stays in the L1
-/// data cache (a 256 KiB one, in L2, measured ~1% slower on a 2.2M-document corpus).
-const BLOCK: u32 = 1 << 13;
+/// Documents per block of the blocked scorer. Its block-local score array (16 KiB, and 8 KiB of
+/// touched documents) stays in the L1 data cache of any current CPU — 32 KiB and up. Larger
+/// blocks are slower even where the L1 would hold them (on an Apple M5 Pro, 128 KiB: 4% at 2^13,
+/// 20% at 2^15), smaller ones (12% at 2^10) spend more on what is done once per block.
+const BLOCK: u32 = 1 << 11;
 
 /// One query feature's pass over one block of the blocked scorer. A block lies within one chunk
 /// of the posting lists, and its bounds are relative to that chunk, like the stored documents.
