@@ -158,8 +158,10 @@ fn blocked_scorer_matches_scan() {
             (3, Splitting::AcrossWords),
             (3, Splitting::WholeString),
         ] {
-            let mut matcher =
-                TFIDFMatcher::new_with_splitting(corpus.iter().cloned(), n, splitting).unwrap();
+            let mut matcher = TFIDFMatcher::builder(n)
+                .splitting(splitting)
+                .build(corpus.iter().cloned())
+                .unwrap();
             assert!(matcher.positive_weights);
             // With the cell bounds whatever their share of the postings, and without them.
             let cells = with_cells
@@ -640,10 +642,13 @@ fn punctuation_separates_words() {
     );
     assert_eq!(TFIDFMatcher::text_into_ngrams("r2d2", 3), "_r2 r2d 2d2 d2_");
     // A decomposed letter is one word with its mark, as the composed one is.
-    assert_eq!(
-        TFIDFMatcher::words("Jose\u{301} Marti\u{301}").collect::<Vec<_>>(),
-        ["Jose\u{301}", "Marti\u{301}"]
-    );
+    let mut prepared = String::new();
+    split::Splitter {
+        n: 3,
+        splitting: Splitting::WithinWords,
+    }
+    .prepare("Jose\u{301} Marti\u{301}", &mut prepared);
+    assert_eq!(prepared, "_jose\u{301}_marti\u{301}_");
 
     let matcher = TFIDFMatcher::new(["PUTIN, Vladimir Vladimirovich", "Joe Biden"], 3).unwrap();
     let found = matcher.find("Putin Vladimir Vladimirovich", 1).unwrap();
@@ -851,7 +856,10 @@ fn the_order_of_the_words_across_words() {
     let corpus = ["Ivanov Petr", "Petr Ivanov", "Joe Biden"];
     let within = TFIDFMatcher::new(corpus, 3).unwrap();
     assert_eq!(within.splitting(), Splitting::WithinWords);
-    let across = TFIDFMatcher::new_with_splitting(corpus, 3, Splitting::AcrossWords).unwrap();
+    let across = TFIDFMatcher::builder(3)
+        .splitting(Splitting::AcrossWords)
+        .build(corpus)
+        .unwrap();
     assert_eq!(across.splitting(), Splitting::AcrossWords);
 
     let tied = within.find("petr ivanov", 2).unwrap();
@@ -862,12 +870,10 @@ fn the_order_of_the_words_across_words() {
         assert_eq!(found.matches[0].confidence, 1.0, "{query}");
         assert!(found.matches[1].confidence < 1.0, "{query}");
     }
-    let shared = TFIDFMatcher::from_shared_with_splitting(
-        Arc::clone(across.shared_haystack()),
-        3,
-        Splitting::AcrossWords,
-    )
-    .unwrap();
+    let shared = TFIDFMatcher::builder(3)
+        .splitting(Splitting::AcrossWords)
+        .build_shared(Arc::clone(across.shared_haystack()))
+        .unwrap();
     assert_eq!(
         shared.features("petr ivanov"),
         across.features("petr ivanov")
@@ -878,9 +884,10 @@ fn the_order_of_the_words_across_words() {
 #[cfg(feature = "serde")]
 #[test]
 fn the_splitting_is_saved() {
-    let matcher =
-        TFIDFMatcher::new_with_splitting(["Ivanov Petr", "Petr Ivanov"], 3, Splitting::AcrossWords)
-            .unwrap();
+    let matcher = TFIDFMatcher::builder(3)
+        .splitting(Splitting::AcrossWords)
+        .build(["Ivanov Petr", "Petr Ivanov"])
+        .unwrap();
     let back: TFIDFMatcher = rmp_serde::from_slice(&rmp_serde::to_vec(&matcher).unwrap()).unwrap();
     assert_eq!(back.splitting(), Splitting::AcrossWords);
     assert_eq!(
@@ -915,10 +922,91 @@ fn n_grams_of_the_whole_string() {
     assert_eq!(whole("Li", 0), "");
 
     let corpus = ["Ivanov Petr", "Petr Ivanov", "Joe Biden"];
-    let matcher = TFIDFMatcher::new_with_splitting(corpus, 3, Splitting::WholeString).unwrap();
+    let matcher = TFIDFMatcher::builder(3)
+        .splitting(Splitting::WholeString)
+        .build(corpus)
+        .unwrap();
     assert_eq!(matcher.splitting(), Splitting::WholeString);
     let found = matcher.find("IVANOV, Petr", 2).unwrap();
     assert_eq!(found.matches[0].haystack_idx, 0);
     assert_eq!(found.matches[0].confidence, 1.0);
     assert!(found.matches[1].confidence < 1.0);
+}
+
+/// A matcher built without the corpus strings, from an iterator, is the one built with them —
+/// past the first chunk too — and the builder's choices are the matcher's.
+#[test]
+fn a_matcher_built_without_the_strings() {
+    let corpus: Vec<String> = (0..vectorizer::CHUNK + 1_000)
+        .map(|i| {
+            format!(
+                "{} {} {}",
+                ["kuznetsov", "smirnova", "zhelezny"][i % 3],
+                ["ivan", "anna", "oleg", "olga", "petr"][i % 5],
+                i / 15
+            )
+        })
+        .collect();
+    let with = TFIDFMatcher::new(corpus.iter().map(String::as_str), 3).unwrap();
+    let without = TFIDFMatcher::builder(3)
+        .keep_haystack(false)
+        .build(corpus.iter().map(String::as_str))
+        .unwrap();
+    assert!(without.shared_haystack().is_empty());
+    let shared = TFIDFMatcher::builder(3)
+        .keep_haystack(false)
+        .build_shared(Arc::clone(with.shared_haystack()))
+        .unwrap();
+    assert!(shared.shared_haystack().is_empty());
+    for needle in ["kuznetsov ivan 12", "smirnowa ana 4400", "zhelezny"] {
+        let key = |matcher: &TFIDFMatcher| {
+            matcher
+                .find(needle, 30)
+                .unwrap()
+                .matches
+                .iter()
+                .map(|m| (m.haystack_idx, m.confidence.to_bits()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(key(&with), key(&without), "{needle}");
+        assert_eq!(key(&with), key(&shared), "{needle}");
+        assert!(
+            without
+                .find(needle, 30)
+                .unwrap()
+                .matches
+                .iter()
+                .all(|m| m.haystack.is_empty())
+        );
+    }
+
+    let counted = TFIDFMatcher::builder(2)
+        .splitting(Splitting::WholeString)
+        .query_weighting(QueryWeighting::Count)
+        .build(["Joe Biden"])
+        .unwrap();
+    assert_eq!(counted.splitting(), Splitting::WholeString);
+    assert_eq!(counted.query_weighting(), QueryWeighting::Count);
+    assert_eq!(
+        counted.find("joe biden", 1).unwrap().matches[0].haystack,
+        "Joe Biden"
+    );
+}
+
+/// A text without words has no n-grams, whatever their length: an empty query matches nothing,
+/// an empty document is found by nothing.
+#[test]
+fn a_text_without_words_has_no_n_grams() {
+    for n in 1..=4 {
+        for text in ["", " ", "—, !"] {
+            assert_eq!(
+                TFIDFMatcher::text_into_ngrams(text, n),
+                "",
+                "{text:?} n={n}"
+            );
+        }
+        let matcher = TFIDFMatcher::new(["", "Joe Biden", "..."], n).unwrap();
+        assert!(matcher.find("", 3).unwrap().matches.is_empty());
+        assert!(matcher.find("?", 3).unwrap().matches.is_empty());
+    }
 }

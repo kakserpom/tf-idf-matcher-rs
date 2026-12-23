@@ -27,15 +27,17 @@ For the same measurements of the Python `tfidf_matcher`, see
 
 ## Building
 
-| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Index alone | Peak of the build |
-|---|---:|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 11 ms | 21 ms | 2.5 MB | 1.7 MB | 5.6 MB |
-| 99,756 names (2.3 MB) | 44 ms | 105 ms | 11.4 MB | 7.4 MB | 26 MB |
-| 985,694 names (23 MB) | 0.43 s | 1.02 s | 110 MB | 72 MB | 253 MB |
+| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Index alone | Peak of the build | Peak, without the strings |
+|---|---:|---:|---:|---:|---:|---:|
+| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB | 1.7 MB | 5.6 MB | 4.8 MB |
+| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB | 7.4 MB | 26 MB | 23 MB |
+| 985,694 names (23 MB) | 0.25 s | 0.75 s | 110 MB | 72 MB | 254 MB | 215 MB |
 
 - *Matcher*: the heap the built matcher holds, the corpus strings included.
-- *Index alone*: the same after `discard_haystack`.
-- *Peak of the build*: the most heap the build holds at once, beyond its input.
+- *Index alone*: the same without the strings.
+- *Peak of the build*: the most heap `TFIDFMatcher::new` holds at once, beyond its input.
+- *Peak, without the strings*: the same for `builder(3).keep_haystack(false).build(..)`, which
+  never copies the strings (see [Memory](memory.md#building-without-the-strings)).
 
 Memory was measured with a counting global allocator, so it is the exact heap in use, without the
 allocator's own overhead. Build times are the median of five builds, made without that allocator.

@@ -48,11 +48,9 @@ The n-grams that run across two words can be kept instead, by building the match
 ```rust
 use tf_idf_matcher::{Splitting, TFIDFMatcher};
 
-let matcher = TFIDFMatcher::new_with_splitting(
-    ["Ivanov Petr", "Petr Ivanov"],
-    3,
-    Splitting::AcrossWords,
-)?;
+let matcher = TFIDFMatcher::builder(3)
+    .splitting(Splitting::AcrossWords)
+    .build(["Ivanov Petr", "Petr Ivanov"])?;
 let found = matcher.find("IVANOV, Petr", 2)?;
 assert_eq!(found.matches[0].haystack_idx, 0);  // the same order first
 assert_eq!(found.matches[0].confidence, 1.0);

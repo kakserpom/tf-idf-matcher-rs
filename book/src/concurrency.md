@@ -72,8 +72,8 @@ matcher, and it is freed when the last of them drops its `Arc`.
 
 ## Building
 
-Building a matcher uses all cores through rayon's global pool: about 0.43 s for a million names
-on 18 cores, against 1.02 s on one. To limit it, run the build inside a pool of your own
+Building a matcher uses all cores through rayon's global pool: about 0.25 s for a million names
+on 18 cores, against 0.75 s on one. To limit it, run the build inside a pool of your own
 (`rayon::ThreadPoolBuilder::new().num_threads(4).build()?.install(|| ...)`) or set the
 `RAYON_NUM_THREADS` environment variable.
 

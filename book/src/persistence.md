@@ -58,8 +58,8 @@ For 985,694 names, with MessagePack:
 | With the strings | 96 MB | 0.05 s | 0.04 s |
 | After `discard_haystack` | 71 MB | 0.04 s | 0.02 s |
 
-Reading is about ten times faster than building the matcher again (0.43 s on 18 cores, 1.02 s on
-one). The file compresses well if size matters more than load time.
+Reading is about six times faster than building the matcher again (0.25 s on 18 cores, 0.75 s
+on one). The file compresses well if size matters more than load time.
 
 ## Shared corpora
 

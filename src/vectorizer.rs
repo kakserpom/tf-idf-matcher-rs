@@ -1,12 +1,10 @@
 //! A small, self-contained TF-IDF vectorizer.
 //!
-//! This replaces the previous dependency on `linfa-preprocessing`. The matcher only ever used a
-//! whitespace tokenizer with a `(1, 1)` n-gram range (the n-gram construction lives in
-//! [`crate::TFIDFMatcher::split_into_ngrams`]), so the vectorizer boils down to: build a
-//! token -> feature-index vocabulary, then map documents to a sparse TF-IDF matrix.
+//! This replaces the previous dependency on `linfa-preprocessing`. The tokens are the n-grams of a
+//! [`Tokenizer`] (the matcher's is [`crate::split::Splitter`]), so the vectorizer boils down to:
+//! build a token -> feature-index vocabulary, and count each document's features.
 //!
-//! The tokens come normalized (see [`crate::TFIDFMatcher::split_into_ngrams`]), and are split on
-//! whitespace as they are. The IDF follows linfa's default for the corpus:
+//! The IDF follows linfa's default for the corpus:
 //! * the IDF uses the `Smooth` method, `ln((1 + n) / (1 + df)) + 1`, over the corpus.
 //!
 //! Only the vocabulary is kept. A query is turned into its [feature
@@ -76,74 +74,16 @@ impl Vectorizer {
         Self { vocabulary }
     }
 
-    /// Number of learned features (vocabulary size).
     /// The vocabulary of `docs` (as [`Self::fit`] builds it) and, per document, its distinct
     /// features in ascending order with their counts — the counts [`Self::transform`] weights by
-    /// the smoothed idf — plus each feature's document frequency. Computed in parallel: each
-    /// document is normalized once and counted independently; only the vocabulary, whose ids
-    /// follow first occurrence in document order, is built sequentially.
+    /// the smoothed idf — plus each feature's document frequency.
     #[cfg(test)]
     pub(crate) fn fit_counts(docs: &[String]) -> (Self, Vec<CountRow>, Vec<usize>) {
-        Self::fit_counts_with(docs.len(), |i| docs[i].clone())
-    }
-
-    /// [`Self::fit_counts`] over `n_docs` documents produced on demand: `doc(i)` is document `i`'s
-    /// whitespace-separated tokens (before normalization).
-    ///
-    /// The documents are taken in order, a chunk at a time: a chunk's token strings are built in
-    /// parallel, entered into the vocabulary in document order (so ids follow first occurrence
-    /// exactly as when every document is at hand), counted in parallel, and dropped. A corpus's
-    /// token strings are several times its text, so holding them all at once is most of what
-    /// building a matcher would otherwise need.
-    pub(crate) fn fit_counts_with(
-        n_docs: usize,
-        doc: impl Fn(usize) -> String + Sync,
-    ) -> (Self, Vec<CountRow>, Vec<usize>) {
-        use rayon::prelude::*;
-        /// Documents per chunk: enough for the parallel passes to pay off, few enough that a
-        /// chunk's strings stay a small fraction of the corpus.
-        const CHUNK: usize = 1 << 16;
-
-        let mut fitted = Self {
-            vocabulary: HashMap::new(),
-        };
-        let mut rows: Vec<CountRow> = Vec::with_capacity(n_docs);
-        let mut chunk_rows: Vec<CountRow> = Vec::new();
-        let mut start = 0;
-        while start < n_docs {
-            let end = (start + CHUNK).min(n_docs);
-            let normalized: Vec<String> = (start..end).into_par_iter().map(&doc).collect();
-            for tokens in &normalized {
-                for token in tokens.split_whitespace() {
-                    if !fitted.vocabulary.contains_key(token) {
-                        let next = fitted.vocabulary.len();
-                        fitted.vocabulary.insert(token.to_owned(), next);
-                    }
-                }
-            }
-            let vocabulary = &fitted.vocabulary;
-            normalized
-                .par_iter()
-                .map(|tokens| {
-                    let mut ids: Vec<u32> = tokens
-                        .split_whitespace()
-                        .filter_map(|token| vocabulary.get(token))
-                        .map(|&id| u32::try_from(id).expect("vocabulary exceeds u32"))
-                        .collect();
-                    ids.sort_unstable();
-                    ids.into_boxed_slice()
-                })
-                .collect_into_vec(&mut chunk_rows);
-            rows.append(&mut chunk_rows);
-            start = end;
+        let mut fitting = Fitting::new(&Whitespace);
+        for chunk in docs.chunks(3) {
+            fitting.add(chunk);
         }
-        let mut doc_freqs = vec![0usize; fitted.n_features()];
-        for row in &rows {
-            for (id, _) in counts(row) {
-                doc_freqs[id as usize] += 1;
-            }
-        }
-        (fitted, rows, doc_freqs)
+        fitting.finish()
     }
 
     /// The smoothed idf `transform` weights a count by, for `n_docs` documents and a feature in
@@ -172,15 +112,18 @@ impl Vectorizer {
         (fitted, matrix)
     }
 
+    /// Number of learned features (vocabulary size).
     pub(crate) fn n_features(&self) -> usize {
         self.vocabulary.len()
     }
 
-    /// The features of `doc` (whitespace-separated tokens) that the vocabulary has, ascending,
-    /// with their counts. Tokens it does not have are left out.
-    pub(crate) fn feature_counts(&self, doc: &str) -> Vec<(usize, u32)> {
-        let mut ids: Vec<usize> = doc
-            .split_whitespace()
+    /// The features of `tokens` that the vocabulary has, ascending, with their counts. Tokens it
+    /// does not have are left out.
+    pub(crate) fn feature_counts<'a>(
+        &self,
+        tokens: impl Iterator<Item = &'a str>,
+    ) -> Vec<(usize, u32)> {
+        let mut ids: Vec<usize> = tokens
             .filter_map(|token| self.vocabulary.get(token).copied())
             .collect();
         ids.sort_unstable();
@@ -252,5 +195,135 @@ impl Vectorizer {
             matrix = matrix.append_outer_csvec(row.view());
         }
         matrix
+    }
+}
+
+/// How the documents are cut into tokens: each is written out once into a buffer, and its tokens
+/// are slices of that buffer.
+pub(crate) trait Tokenizer: Sync {
+    /// Writes into `out` (cleared first) what the tokens of `doc` are cut from.
+    fn prepare(&self, doc: &str, out: &mut String);
+    /// Calls `f` with each token of `prepared` (as [`Self::prepare`] writes it), in order.
+    fn for_each_token<'a>(&self, prepared: &'a str, f: impl FnMut(&'a str));
+}
+
+/// Documents per chunk of [`Fitting::add`]: enough for its parallel passes to pay off.
+pub(crate) const CHUNK: usize = 1 << 16;
+
+/// A vocabulary being learned, and the counts of the documents learned from, a chunk of
+/// documents at a time (see [`Self::add`]). The vocabulary's ids follow the first occurrence of
+/// each token in the order of the documents, whatever the chunks.
+pub(crate) struct Fitting<'t, T: Tokenizer> {
+    tokenizer: &'t T,
+    vocabulary: HashMap<String, usize>,
+    rows: Vec<CountRow>,
+}
+
+/// A token not in the vocabulary yet, in the ids of [`Fitting::add`].
+const UNSEEN: u32 = u32::MAX;
+
+impl<'t, T: Tokenizer> Fitting<'t, T> {
+    pub(crate) fn new(tokenizer: &'t T) -> Self {
+        Self {
+            tokenizer,
+            vocabulary: HashMap::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// Learns from `docs`, the documents next in order. In parallel, each document is prepared
+    /// into a buffer of its worker's and its tokens looked up in the vocabulary as it was before
+    /// the chunk; then, in the order of the documents, the tokens not found are entered in it,
+    /// from the prepared text of just the documents that have them; then, in parallel, each
+    /// document's ids are sorted into its row. Nothing is kept of a document but its row.
+    ///
+    /// # Panics
+    /// Panics if the vocabulary would exceed `u32::MAX - 1` tokens.
+    pub(crate) fn add<D: AsRef<str> + Sync>(&mut self, docs: &[D]) {
+        use rayon::prelude::*;
+        let tokenizer = self.tokenizer;
+        let vocabulary = &self.vocabulary;
+        let mut seen: Vec<(Vec<u32>, Option<Box<str>>)> = docs
+            .par_iter()
+            .map_init(String::new, |prepared, doc| {
+                tokenizer.prepare(doc.as_ref(), prepared);
+                let mut ids = Vec::new();
+                let mut unseen = false;
+                tokenizer.for_each_token(prepared, |token| {
+                    ids.push(vocabulary.get(token).map_or_else(
+                        || {
+                            unseen = true;
+                            UNSEEN
+                        },
+                        |&id| u32::try_from(id).expect("vocabulary exceeds u32"),
+                    ));
+                });
+                (ids, unseen.then(|| Box::from(prepared.as_str())))
+            })
+            .collect();
+        for (ids, prepared) in &mut seen {
+            let Some(prepared) = prepared.take() else {
+                continue;
+            };
+            let mut ids = ids.iter_mut();
+            let vocabulary = &mut self.vocabulary;
+            tokenizer.for_each_token(&prepared, |token| {
+                let id = ids.next().expect("a document's tokens are the same twice");
+                if *id == UNSEEN {
+                    // Entered by an earlier document of the chunk, or new.
+                    let found = vocabulary.get(token).copied().unwrap_or_else(|| {
+                        let next = vocabulary.len();
+                        vocabulary.insert(token.to_owned(), next);
+                        next
+                    });
+                    *id = u32::try_from(found)
+                        .ok()
+                        .filter(|&id| id != UNSEEN)
+                        .expect("vocabulary exceeds u32");
+                }
+            });
+        }
+        let mut rows: Vec<CountRow> = Vec::new();
+        seen.into_par_iter()
+            .map(|(mut ids, _)| {
+                ids.sort_unstable();
+                ids.into_boxed_slice()
+            })
+            .collect_into_vec(&mut rows);
+        self.rows.append(&mut rows);
+    }
+
+    /// The vocabulary learned, the rows of the documents in order, and each feature's document
+    /// frequency.
+    pub(crate) fn finish(self) -> (Vectorizer, Vec<CountRow>, Vec<usize>) {
+        let mut doc_freqs = vec![0usize; self.vocabulary.len()];
+        for row in &self.rows {
+            for (id, _) in counts(row) {
+                doc_freqs[id as usize] += 1;
+            }
+        }
+        (
+            Vectorizer {
+                vocabulary: self.vocabulary,
+            },
+            self.rows,
+            doc_freqs,
+        )
+    }
+}
+
+/// Tokens separated by whitespace: the reference documents of the tests.
+#[cfg(test)]
+pub(crate) struct Whitespace;
+
+#[cfg(test)]
+impl Tokenizer for Whitespace {
+    fn prepare(&self, doc: &str, out: &mut String) {
+        out.clear();
+        out.push_str(doc);
+    }
+
+    fn for_each_token<'a>(&self, prepared: &'a str, f: impl FnMut(&'a str)) {
+        prepared.split_whitespace().for_each(f);
     }
 }

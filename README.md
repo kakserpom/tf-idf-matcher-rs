@@ -35,6 +35,8 @@ an index, and how the matcher works inside.
 - Choose how text is split: n‑grams within words (the default; word order is not seen), across
   words too (some of the word order is kept), or over the whole string as the Python
   `tfidf_matcher` does (the same matches as that package, over 10 times as fast)
+- Build without keeping the corpus strings, from an iterator a chunk at a time, so a large corpus
+  read from a file is never in memory as a whole
 - With the `serde` feature, write a fitted matcher out and read it back, so a large corpus is
   indexed once and not at every start (the inverted index goes out as byte strings; use a format
   with a bytes type, such as MessagePack or bincode)
@@ -99,16 +101,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - `discard_haystack(&mut self)`  
   Drops the corpus strings, for callers that resolve matches by `haystack_idx` alone;
-  `MatchEntry::haystack` is empty afterwards.
+  `MatchEntry::haystack` is empty afterwards. To not hold them at all, build with
+  `builder(n).keep_haystack(false)` (below).
 
-- `TFIDFMatcher::new_with_splitting(haystack, ngram_length, splitting: Splitting)` /
-  `from_shared_with_splitting(..)`  
-  As `new` / `from_shared`, with the n‑grams split as `splitting` says: `Splitting::WithinWords`
-  (the default — `Putin Vladimir` and `Vladimir Putin` are the same), `Splitting::AcrossWords`
-  (also the n‑grams from one word into the next, so a document with the query's words in its
-  order comes first) or `Splitting::WholeString` (as the Python `tfidf_matcher` splits, with
-  the same matches). Chosen at the build and saved with the matcher. See
-  [the book](https://kakserpom.github.io/tf-idf-matcher-rs/how-it-works.html#n-grams-across-words).
+- `TFIDFMatcher::builder(ngram_length)` → `Builder`  
+  For the choices `new` makes by default; `.build(haystack)` or `.build_shared(arc)` builds the
+  matcher.
+  - `.keep_haystack(false)`: the matcher does not keep the corpus strings, and `build` never holds
+    more of them than a chunk of 65,536 at a time — so a corpus read from a file is never in
+    memory as a whole.
+  - `.query_weighting(..)`: see `with_query_weighting` below.
+  - `.splitting(splitting: Splitting)`: how the n‑grams are split: `Splitting::WithinWords`
+    (the default — `Putin Vladimir` and `Vladimir Putin` are the same), `Splitting::AcrossWords`
+    (also the n‑grams from one word into the next, so a document with the query's words in its
+    order comes first) or `Splitting::WholeString` (as the Python `tfidf_matcher` splits, with
+    the same matches). Chosen at the build and saved with the matcher. See
+    [the book](https://kakserpom.github.io/tf-idf-matcher-rs/how-it-works.html#n-grams-across-words).
 
 - `find(&self, needle: &str, top_k: usize)`  
   Returns a `Needle` containing the top‑`k` matches for a single query: by similarity, and of two
@@ -159,14 +167,15 @@ On an Apple M5 Pro (one thread, Rust 1.100, 0.4.0), the time of **one query**:
 | 99,756 names | 109 µs | 118 µs | 97 µs | 107 µs |
 | 985,694 names | 1.02 ms | 1.03 ms | 0.92 ms | 0.93 ms |
 
-Building the matcher, and the heap it holds (the corpus strings included, and without them, after
-`discard_haystack`) and the most heap the build takes at once, beyond the input:
+Building the matcher, the heap it holds (the corpus strings included, and without them) and the
+most heap the build takes at once, beyond the input — with `new`, and with
+`builder(3).keep_haystack(false)`, which never holds the strings:
 
-| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings | Peak of the build |
-|---|---:|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 11 ms | 21 ms | 2.5 MB | 1.7 MB | 5.6 MB |
-| 99,756 names (2.3 MB) | 44 ms | 105 ms | 11.4 MB | 7.4 MB | 26 MB |
-| 985,694 names (23 MB) | 0.43 s | 1.02 s | 110 MB | 72 MB | 253 MB |
+| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings | Peak of the build | Peak, without the strings |
+|---|---:|---:|---:|---:|---:|---:|
+| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB | 1.7 MB | 5.6 MB | 4.8 MB |
+| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB | 7.4 MB | 26 MB | 23 MB |
+| 985,694 names (23 MB) | 0.25 s | 0.75 s | 110 MB | 72 MB | 254 MB | 215 MB |
 
 ```sh
 cargo bench --bench names -- --save-baseline before   # then, after a change:

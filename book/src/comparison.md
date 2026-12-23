@@ -67,37 +67,40 @@ cores.
 
 | Corpus | Python | Rust, 1 thread | Rust, 18 threads |
 |---|---:|---:|---:|
-| 19,989 | 0.11 s | 0.03 s | 0.01 s |
-| 99,756 | 0.48 s | 0.11 s | 0.05 s |
-| 985,694 | 4.6 s | 1.07 s | 0.47 s |
+| 19,989 | 0.11 s | 0.02 s | 0.02 s |
+| 99,756 | 0.48 s | 0.09 s | 0.05 s |
+| 985,694 | 4.6 s | 0.78 s | 0.27 s |
 
 Each figure is a single build in a fresh process, timed the same way for both; the medians of
 repeated builds in [Performance](performance.md#building) are a little lower.
 
 As one call of `matcher()` — building the index and answering the 200 queries — Python
-takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.03 s, 0.07 s and 0.66 s with
+takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.04 s, 0.07 s and 0.48 s with
 the queries on one thread.
 
 ## Memory
 
 The peak resident memory of a process that answers the 400 queries:
 
-| Corpus | Python | Rust | Rust after `discard_haystack()` |
-|---|---:|---:|---:|
-| 19,989 | 298 MB | 15 MB | 6 MB |
-| 99,756 | 914 MB | 50 MB | 16 MB |
-| 985,694 | 5,739 MB | 375 MB | 119 MB |
+| Corpus | Python | Rust | Rust, without the strings | Rust, loaded without the strings |
+|---|---:|---:|---:|---:|
+| 19,989 | 298 MB | 14 MB | 13 MB | 6 MB |
+| 99,756 | 914 MB | 48 MB | 39 MB | 16 MB |
+| 985,694 | 5,739 MB | 369 MB | 267 MB | 119 MB |
 
 - *Python* and *Rust*: the process reads the corpus, builds the index and answers the queries.
-- *Rust after `discard_haystack()`*: the process loads an index that was built and saved
+- *Rust, without the strings*: the process builds the index from the file of the corpus, line by
+  line, with [`keep_haystack(false)`](memory.md#building-without-the-strings), and answers the
+  queries: it never holds the corpus as a whole.
+- *Rust, loaded without the strings*: the process loads an index that was built and saved
   ([with serde](persistence.md), MessagePack) after `discard_haystack()`, and answers the queries
   — the way a service would run, with the corpus strings kept elsewhere. It never holds the
   strings, and does not build. A process loading an index saved with the strings peaks at 7, 21
-  and 181 MB: of the 256 MB saved at a million names, building elsewhere saves 194 MB and
+  and 181 MB: of the 250 MB saved at a million names, building elsewhere saves 188 MB and
   dropping the strings 62 MB.
 
-`discard_haystack()` does not lower the peak of a process that builds the index itself: the peak
-is reached during the build, before the strings can be dropped.
+`discard_haystack()` after the build does not lower the peak of a process that builds the index
+itself: the peak is reached during the build, before the strings can be dropped.
 
 About 160 MB of Python's figure is the Python interpreter with scikit-learn loaded, before
 any data. Most of the rest is the search: `kneighbors` makes a dense row of distances to every

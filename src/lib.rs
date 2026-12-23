@@ -5,12 +5,12 @@ use std::cmp::Ordering;
 use std::cmp::Ordering::Equal;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
-use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
 
 #[cfg(feature = "serde")]
 mod persist;
+mod split;
 mod vectorizer;
+use split::Splitter;
 use vectorizer::Vectorizer;
 
 #[cfg(test)]
@@ -90,7 +90,7 @@ pub enum QueryWeighting {
     Count,
 }
 
-/// How a text is split into n-grams (see [`TFIDFMatcher::new_with_splitting`]). Either way the
+/// How a text is split into n-grams (see [`Builder::splitting`]). Either way the
 /// text is split into words first, and `_` marks where each word starts and ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -115,6 +115,108 @@ pub enum Splitting {
     /// other splittings (where `tfidf_matcher` only lowercases it, which is the same for ASCII
     /// text), and any whitespace character counts as a space.
     WholeString,
+}
+
+/// Builds a [`TFIDFMatcher`] with choices [`TFIDFMatcher::new`] makes by default (see
+/// [`TFIDFMatcher::builder`]).
+#[derive(Debug, Clone)]
+#[must_use = "a builder builds nothing until `build` or `build_shared`"]
+pub struct Builder {
+    ngram_length: usize,
+    splitting: Splitting,
+    query_weighting: QueryWeighting,
+    keep_haystack: bool,
+}
+
+impl Builder {
+    /// How the corpus and the queries are split into n-grams; by default
+    /// [within words](Splitting::WithinWords). Chosen here for good: the index is made of it.
+    pub fn splitting(mut self, splitting: Splitting) -> Self {
+        self.splitting = splitting;
+        self
+    }
+
+    /// How the n-grams of a query are weighted; by default [`QueryWeighting::CorpusIdf`]. It can
+    /// be changed later (see [`TFIDFMatcher::set_query_weighting`]).
+    pub fn query_weighting(mut self, weighting: QueryWeighting) -> Self {
+        self.query_weighting = weighting;
+        self
+    }
+
+    /// Whether the matcher keeps the corpus strings (by default it does). Without them, a match
+    /// has an empty [`MatchEntry::haystack`] and is identified by [`MatchEntry::haystack_idx`],
+    /// as after [`TFIDFMatcher::discard_haystack`] — but [`Self::build`] never holds more of the
+    /// corpus than a chunk of 65,536 strings at a time, so a corpus read from a file, say, is
+    /// never in memory as a whole.
+    pub fn keep_haystack(mut self, keep: bool) -> Self {
+        self.keep_haystack = keep;
+        self
+    }
+
+    /// Builds the matcher of `haystack`. The strings are taken a chunk at a time: each chunk is
+    /// indexed and then kept by the matcher, or dropped (see [`Self::keep_haystack`]).
+    ///
+    /// # Errors
+    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    ///
+    /// # Panics
+    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
+    /// document indices as `u32`).
+    pub fn build<T>(
+        self,
+        haystack: impl IntoIterator<Item = T>,
+    ) -> Result<TFIDFMatcher, MatcherError>
+    where
+        T: AsRef<str> + Into<String> + Sync,
+    {
+        let splitter = self.splitter();
+        let mut fitting = vectorizer::Fitting::new(&splitter);
+        let mut kept: Vec<Box<str>> = Vec::new();
+        let mut haystack = haystack.into_iter();
+        loop {
+            let chunk: Vec<T> = haystack.by_ref().take(vectorizer::CHUNK).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            fitting.add(&chunk);
+            if self.keep_haystack {
+                kept.extend(chunk.into_iter().map(|s| s.into().into_boxed_str()));
+            }
+        }
+        Ok(TFIDFMatcher::from_fitting(Arc::from(kept), fitting, &self))
+    }
+
+    /// Builds the matcher of a corpus shared with other matchers (see
+    /// [`TFIDFMatcher::from_shared`]), without copying it. Where the strings are not kept, the
+    /// matcher drops its reference to them once it is built.
+    ///
+    /// # Errors
+    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    ///
+    /// # Panics
+    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
+    /// document indices as `u32`).
+    #[must_use = "building a matcher is costly"]
+    pub fn build_shared(self, haystack: Arc<[Box<str>]>) -> Result<TFIDFMatcher, MatcherError> {
+        let splitter = self.splitter();
+        let mut fitting = vectorizer::Fitting::new(&splitter);
+        for chunk in haystack.chunks(vectorizer::CHUNK) {
+            fitting.add(chunk);
+        }
+        let haystack = if self.keep_haystack {
+            haystack
+        } else {
+            Arc::from(Vec::new())
+        };
+        Ok(TFIDFMatcher::from_fitting(haystack, fitting, &self))
+    }
+
+    fn splitter(&self) -> Splitter {
+        Splitter {
+            n: self.ngram_length,
+            splitting: self.splitting,
+        }
+    }
 }
 
 /// A TF-IDF based string matcher for finding approximate matches in a corpus.
@@ -954,106 +1056,22 @@ impl PartialOrd for Scored {
 }
 
 impl TFIDFMatcher {
-    /// `text` as its n-grams are made of it: in NFKD, so that one string has the same n-grams in
-    /// whatever form it comes (`é` as one character or as `e` and an accent, `ﬁ` or `fi`),
-    /// lowercased, and with what lowercasing leaves of case folded: `ß` is `ss`, and the final
-    /// `ς` is `σ`.
-    fn normalize(text: &str) -> String {
-        let mut normalized = String::with_capacity(text.len());
-        for c in text.nfkd().flat_map(char::to_lowercase) {
-            match c {
-                'ß' => normalized.push_str("ss"),
-                'ς' => normalized.push('σ'),
-                c => normalized.push(c),
-            }
-        }
-        normalized
-    }
-
-    /// The words of `text`: its runs of letters and digits (with the combining marks that go with
-    /// them). Whitespace, punctuation and symbols all separate words, so `PUTIN, Vladimir` and
-    /// `Putin Vladimir` are the same two words, and so are `Jean-Pierre` and `Jean Pierre`. A
-    /// combining mark with no letter before it (as of `¨`, a space and a diaeresis in NFKD) is
-    /// left out.
-    fn words(text: &str) -> impl Iterator<Item = &str> {
-        text.split(|c: char| !(c.is_alphanumeric() || is_combining_mark(c)))
-            .map(|word| word.trim_start_matches(is_combining_mark))
-            .filter(|word| !word.is_empty())
-    }
-
-    /// The n-grams of `text` (see [`Self::normalize`] and [`Self::words`]), separated by spaces,
-    /// split [within words](Splitting::WithinWords).
+    /// The n-grams of `text`, separated by spaces, split [within words](Splitting::WithinWords).
     #[cfg(test)]
     fn text_into_ngrams(text: &str, n: usize) -> String {
         Self::split_into_ngrams(text, n, Splitting::WithinWords)
     }
 
-    /// The n-grams of `text` (see [`Self::normalize`] and [`Self::words`]), separated by spaces,
-    /// split as `splitting` says.
+    /// The n-grams of `text`, separated by spaces (with a space within an n-gram as `␣`).
+    #[cfg(test)]
     fn split_into_ngrams(text: &str, n: usize, splitting: Splitting) -> String {
-        let text = &Self::normalize(text);
-        if splitting == Splitting::WholeString {
-            return Self::whole_string_ngrams(text, n);
-        }
-        // Pre-calculate capacity: text length + underscores + 2 boundary chars
-        let word_count = Self::words(text).count();
-        let estimated_len = text.len() + word_count.saturating_sub(1) + 2;
-        let mut chars = Vec::with_capacity(estimated_len);
-
-        // Build character sequence: _word1_word2_
-        chars.push('_');
-        let mut first = true;
-        for word in Self::words(text) {
-            if !first {
-                chars.push('_');
-            }
-            first = false;
-            chars.extend(word.chars());
-        }
-        chars.push('_');
-
-        if chars.len() < n {
-            return String::new();
-        }
-
-        // Estimate result capacity: ~(n+1) chars per n-gram including space
-        let ngram_count = chars.len() - n + 1;
-        let mut result = String::with_capacity(ngram_count * (n + 1));
-
-        for i in 0..=chars.len() - n {
-            // Within words, skip the n-grams that run across two (with a `_` inside).
-            if splitting == Splitting::WithinWords
-                && n > 2
-                && chars[i + 1..i + n - 1].contains(&'_')
-            {
-                continue;
-            }
-            if !result.is_empty() {
-                result.push(' ');
-            }
-            result.extend(&chars[i..i + n]);
-        }
-        result
+        Splitter { n, splitting }.ngram_string(text)
     }
-    /// The n-grams of [`Splitting::WholeString`] of the normalized `text`. A space is written as
-    /// `␣` in them, since the n-grams themselves are separated by spaces.
-    fn whole_string_ngrams(text: &str, n: usize) -> String {
-        let chars: Vec<char> = text
-            .chars()
-            .filter(|c| !matches!(c, ',' | '-' | '.' | '/'))
-            .map(|c| if c.is_whitespace() { '␣' } else { c })
-            .collect();
-        if n == 0 || chars.len() < n {
-            return String::new();
-        }
-        let mut result = String::with_capacity((chars.len() - n + 1) * (n + 1) * 2);
-        for window in chars.windows(n) {
-            if !result.is_empty() {
-                result.push(' ');
-            }
-            result.extend(window);
-        }
-        result
+
+    /// The normalized characters of `text` (see [`split::normalized`]).
+    #[cfg(test)]
+    fn normalize(text: &str) -> String {
+        split::normalized(text).collect()
     }
 
     /// The corpus, shareable with another matcher via [`Self::from_shared`]. A match's
@@ -1097,30 +1115,6 @@ impl TFIDFMatcher {
         Self::from_shared(haystack, ngram_length)
     }
 
-    /// [`Self::new`], with the n-grams split as `splitting` says; [`Self::new`] splits them
-    /// [within words](Splitting::WithinWords).
-    ///
-    /// # Errors
-    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
-    ///
-    /// # Panics
-    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
-    /// document indices as `u32`).
-    pub fn new_with_splitting<T>(
-        haystack: impl IntoIterator<Item = T>,
-        ngram_length: usize,
-        splitting: Splitting,
-    ) -> Result<Self, MatcherError>
-    where
-        T: Into<String>,
-    {
-        let haystack: Arc<[Box<str>]> = haystack
-            .into_iter()
-            .map(|s| s.into().into_boxed_str())
-            .collect();
-        Self::from_shared_with_splitting(haystack, ngram_length, splitting)
-    }
-
     /// Creates a new TF-IDF matcher over a corpus shared with other matchers — typically
     /// [`Self::shared_haystack`] of a matcher with another n-gram length — without copying it.
     ///
@@ -1135,26 +1129,42 @@ impl TFIDFMatcher {
         haystack: Arc<[Box<str>]>,
         ngram_length: usize,
     ) -> Result<Self, MatcherError> {
-        Self::from_shared_with_splitting(haystack, ngram_length, Splitting::default())
+        Self::builder(ngram_length).build_shared(haystack)
     }
 
-    /// [`Self::from_shared`], with the n-grams split as `splitting` says.
+    /// A [`Builder`] of matchers of n-grams of `ngram_length`, for the choices [`Self::new`]
+    /// makes by default: how the text is split, how queries are weighted, and whether the corpus
+    /// strings are kept.
     ///
-    /// # Errors
-    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    /// ```
+    /// use tf_idf_matcher::{Splitting, TFIDFMatcher};
     ///
-    /// # Panics
-    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
-    /// document indices as `u32`).
-    #[must_use = "building a matcher is costly"]
-    pub fn from_shared_with_splitting(
+    /// let matcher = TFIDFMatcher::builder(3)
+    ///     .splitting(Splitting::AcrossWords)
+    ///     .keep_haystack(false)
+    ///     .build(["Ivanov Petr", "Petr Ivanov"])?;
+    /// let found = matcher.find("IVANOV, Petr", 1)?;
+    /// assert_eq!(found.matches[0].haystack_idx, 0);
+    /// assert_eq!(found.matches[0].haystack, ""); // not kept
+    /// # Ok::<(), tf_idf_matcher::MatcherError>(())
+    /// ```
+    pub fn builder(ngram_length: usize) -> Builder {
+        Builder {
+            ngram_length,
+            splitting: Splitting::default(),
+            query_weighting: QueryWeighting::default(),
+            keep_haystack: true,
+        }
+    }
+
+    /// The matcher of the counts `fitting` learned from the documents of `haystack` (or from as
+    /// many documents, where the strings are not kept).
+    fn from_fitting(
         haystack: Arc<[Box<str>]>,
-        ngram_length: usize,
-        splitting: Splitting,
-    ) -> Result<Self, MatcherError> {
-        let (fitted, rows, doc_freqs) = Vectorizer::fit_counts_with(haystack.len(), |i| {
-            Self::split_into_ngrams(&haystack[i], ngram_length, splitting)
-        });
+        fitting: vectorizer::Fitting<'_, Splitter>,
+        builder: &Builder,
+    ) -> Self {
+        let (fitted, rows, doc_freqs) = fitting.finish();
         let n_docs = rows.len();
         // A posting's weight is its count times the feature's idf — the value `transform` stores —
         // so the norms and postings are built straight from the counts, with no matrix between.
@@ -1182,18 +1192,18 @@ impl TFIDFMatcher {
         let postings = Postings::from_rows(&rows, &doc_freqs, weight);
         drop(rows);
         let cells = Cells::of(&postings, &haystack_norm, n_docs, positive_weights);
-        Ok(Self {
+        Self {
             haystack,
             fitted,
             postings,
             haystack_norm,
             n_docs,
-            ngram_length,
+            ngram_length: builder.ngram_length,
             positive_weights,
-            query_weighting: QueryWeighting::default(),
-            splitting,
+            query_weighting: builder.query_weighting,
+            splitting: builder.splitting,
             cells,
-        })
+        }
     }
 
     /// The matcher with the n-grams of its queries weighted as `weighting` says; the default is
@@ -1218,15 +1228,26 @@ impl TFIDFMatcher {
     }
 
     /// How the corpus and the queries are split into n-grams (see
-    /// [`Self::new_with_splitting`]).
+    /// [`Builder::splitting`]).
     #[must_use]
     pub fn splitting(&self) -> Splitting {
         self.splitting
     }
 
-    /// The n-grams of a needle, split as the corpus was.
-    fn needle_ngrams(&self, needle: &str) -> String {
-        Self::split_into_ngrams(needle, self.ngram_length, self.splitting)
+    /// How the corpus was split into n-grams, and a needle is.
+    fn splitter(&self) -> Splitter {
+        Splitter {
+            n: self.ngram_length,
+            splitting: self.splitting,
+        }
+    }
+
+    /// The features of `needle` the corpus has, ascending, with their counts.
+    fn needle_feature_counts(&self, needle: &str) -> Vec<(usize, u32)> {
+        let splitter = self.splitter();
+        let mut prepared = String::new();
+        splitter.prepare(needle, &mut prepared);
+        self.fitted.feature_counts(splitter.ngrams(&prepared))
     }
 
     /// A needle's vector and its norm. With [`QueryWeighting::CorpusIdf`] each of its n-grams the
@@ -1236,10 +1257,8 @@ impl TFIDFMatcher {
     /// [`QueryWeighting::Count`] the weight is the count. N-grams the corpus does not have are
     /// left out.
     fn query_vector(&self, needle: &str) -> (CsVec<f64>, f64) {
-        let ngrams = self.needle_ngrams(needle);
         let (indices, values): (Vec<usize>, Vec<f64>) = self
-            .fitted
-            .feature_counts(&ngrams)
+            .needle_feature_counts(needle)
             .into_iter()
             .map(|(feature, count)| {
                 let weight = match self.query_weighting {
@@ -1559,9 +1578,7 @@ impl TFIDFMatcher {
     /// Useful for debugging and understanding which n-grams are matched.
     #[must_use]
     pub fn features(&self, needle: &str) -> Vec<usize> {
-        let needle_ngrams = self.needle_ngrams(needle);
-        self.fitted
-            .feature_counts(&needle_ngrams)
+        self.needle_feature_counts(needle)
             .into_iter()
             .map(|(feature, _)| feature)
             .collect()

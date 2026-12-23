@@ -14,13 +14,42 @@ length plus 16 bytes each:
 | 985,694 names | 23 MB | 110 MB | 72 MB |
 
 While it is being built, a matcher needs more: at most about 2.3 times its final size on top of
-the input (253 MB for the million names). See [Performance](performance.md) for how these were
+the input (254 MB for the million names; 215 MB without the strings). See [Performance](performance.md) for how these were
 measured.
+
+## Building without the strings
+
+If you identify matches by `haystack_idx` and keep the strings — or the records they come from —
+yourself, the matcher's copy is redundant. Build it without one:
+
+```rust
+use std::io::{BufRead, BufReader};
+use tf_idf_matcher::TFIDFMatcher;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let path = std::env::temp_dir().join("tf-idf-matcher-book-names.txt");
+# std::fs::write(&path, "Joe Biden\nJoseph Robinette Biden\n")?;
+let names = BufReader::new(std::fs::File::open(&path)?).lines();
+let matcher = TFIDFMatcher::builder(3)
+    .keep_haystack(false)
+    .build(names.map_while(Result::ok))?;
+
+let result = matcher.find("joe biden", 2)?;
+assert_eq!(result.matches[0].haystack, "");   // no strings
+assert_eq!(result.matches[0].haystack_idx, 0); // the line of the match
+# Ok(())
+# }
+```
+
+The strings are read a chunk of 65,536 at a time; each chunk is indexed and dropped, so the
+corpus is never in memory as a whole. Searches work exactly as with the strings; only `haystack`
+is empty. A process that builds the matcher of the million names from their file this way, and
+answers the 400 queries of the benchmark, peaks at 267 MB, against 369 MB when it reads the
+file into a `Vec<String>` and builds with `new`.
 
 ## Dropping the strings
 
-If you identify matches by `haystack_idx` and keep the strings — or the records they come from —
-yourself, the matcher's copy is redundant:
+A matcher built with the strings can drop them later:
 
 ```rust
 # use tf_idf_matcher::TFIDFMatcher;
@@ -34,8 +63,8 @@ assert_eq!(result.matches[0].haystack_idx, 0); // the index is not
 # Ok::<(), tf_idf_matcher::MatcherError>(())
 ```
 
-Searches work exactly as before; only `haystack` is empty. For the million names this saves
-39 MB, a third of the matcher.
+For the million names this saves 39 MB, a third of the matcher — but only after it is built:
+the strings were copied in and held through the build.
 
 ## Sharing a corpus between matchers
 
