@@ -68,6 +68,7 @@ The steps in 1 run on rayon's global pool; the rest is sequential.
 ## Serialization
 
 With the `serde` feature, each flat array is written as one little-endian byte string, so a format
-with a bytes type writes and reads it in one copy. `usize` values are always written as 8 bytes,
+with a bytes type writes and reads it in one copy, into an array of its exact length — a matcher
+read back holds no more memory than the one written out. `usize` values are always written as 8 bytes,
 so a file is portable between 32- and 64-bit platforms. The cell bounds described in the next
 chapter are not written; they are made again as the matcher is read.

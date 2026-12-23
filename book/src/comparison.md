@@ -110,7 +110,7 @@ The peak resident memory of a process that answers the 400 queries:
 |---|---:|---:|---:|---:|
 | 19,989 | 298 MB | 14 MB | 13 MB | 6 MB |
 | 99,756 | 914 MB | 48 MB | 39 MB | 16 MB |
-| 985,694 | 5,739 MB | 369 MB | 267 MB | 119 MB |
+| 985,694 | 5,739 MB | 369 MB | 267 MB | 118 MB |
 
 - *Python* and *Rust*: the process reads the corpus, builds the index and answers the queries.
 - *Rust, without the strings*: the process builds the index from the file of the corpus, line by
@@ -120,8 +120,8 @@ The peak resident memory of a process that answers the 400 queries:
   ([with serde](persistence.md), MessagePack) after `discard_haystack()`, and answers the queries
   — the way a service would run, with the corpus strings kept elsewhere. It never holds the
   strings, and does not build. A process loading an index saved with the strings peaks at 7, 21
-  and 181 MB: of the 250 MB saved at a million names, building elsewhere saves 188 MB and
-  dropping the strings 62 MB.
+  and 181 MB: of the 251 MB saved at a million names, building elsewhere saves 188 MB and
+  dropping the strings 63 MB.
 
 `discard_haystack()` after the build does not lower the peak of a process that builds the index
 itself: the peak is reached during the build, before the strings can be dropped.

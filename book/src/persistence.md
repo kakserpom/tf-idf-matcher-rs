@@ -39,7 +39,8 @@ fn load(path: &str) -> Result<TFIDFMatcher, Box<dyn std::error::Error>> {
 ```
 
 A matcher read back gives exactly the same results as the one written out, to the last bit of
-every score.
+every score, and holds as much memory: 110 MB for the million names, 72 MB without the strings
+(see [Memory](memory.md)).
 
 A matcher read back is ready to search. Some structures used for large corpora (see
 [Scoring large corpora](internals-scoring.md)) are not saved; they are made again as the matcher
