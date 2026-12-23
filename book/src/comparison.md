@@ -121,7 +121,7 @@ at once, which is reached while it builds the index or answers queries.
 
 The heap held by what a search needs, once it is built:
 
-| Corpus | Python | Python, with the strings | Rust, without the strings | Rust, with the strings |
+| Corpus | Python | Python, w/ strings | Rust, w/o strings | Rust, w/ strings |
 |---|---:|---:|---:|---:|
 | 19,989 | 5.6 MB | 7.2 MB | 1.7 MB | 2.5 MB |
 | 99,756 | 26 MB | 34 MB | 7.4 MB | 11.4 MB |
@@ -132,7 +132,7 @@ The heap held by what a search needs, once it is built:
   `NearestNeighbors` keeps — its own copy of it, at 12 bytes per n-gram of a document: an `f64`
   value and an `i32` column. While `matcher()` runs it also holds the matrix it fitted, a second
   copy: 504 MB at a million names.
-- *Python, with the strings*: and the corpus as a list of Python strings, which a search needs to
+- *Python, w/ strings*: and the corpus as a list of Python strings, which a search needs to
   return them — 80 MB at a million names, as each `str` object takes some 60 bytes besides its
   text.
 - *Rust*: the matcher, measured with a counting allocator (see
@@ -147,17 +147,17 @@ At a million names the index of Rust is 3.5 times smaller, and with the strings 
 
 The peak resident memory of a process that answers the 400 queries:
 
-| Corpus | Python | Rust | Rust, without the strings | Rust, loaded without the strings |
+| Corpus | Python | Rust | Rust, w/o strings | Rust, loaded w/o strings |
 |---|---:|---:|---:|---:|
 | 19,989 | 298 MB | 14 MB | 13 MB | 6 MB |
 | 99,756 | 914 MB | 48 MB | 39 MB | 16 MB |
 | 985,694 | 5,739 MB | 369 MB | 267 MB | 118 MB |
 
 - *Python* and *Rust*: the process reads the corpus, builds the index and answers the queries.
-- *Rust, without the strings*: the process builds the index from the file of the corpus, line by
+- *Rust, w/o strings*: the process builds the index from the file of the corpus, line by
   line, with [`keep_haystack(false)`](memory.md#building-without-the-strings), and answers the
   queries: it never holds the corpus as a whole.
-- *Rust, loaded without the strings*: the process loads an index that was built and saved
+- *Rust, loaded w/o strings*: the process loads an index that was built and saved
   ([with serde](persistence.md), MessagePack) after `discard_haystack()`, and answers the queries
   — the way a service would run, with the corpus strings kept elsewhere. It never holds the
   strings, and does not build. A process loading an index saved with the strings peaks at 7, 21

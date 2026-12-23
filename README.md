@@ -171,7 +171,7 @@ Building the matcher, and the heap it holds — with `new`, the corpus strings i
 `builder(3).keep_haystack(false)`, which never holds them. In brackets, the most heap the build
 takes at once, beyond the input:
 
-| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings |
+| Corpus | Build, 18 threads | Build, 1 thread | Matcher | w/o strings |
 |---|---:|---:|---:|---:|
 | 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB (peak 5.6 MB) | 1.7 MB (peak 4.8 MB) |
 | 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB (peak 26 MB) | 7.4 MB (peak 23 MB) |

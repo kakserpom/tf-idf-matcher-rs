@@ -29,7 +29,7 @@ For the same measurements of the Python `tfidf_matcher`, see
 
 ## Building
 
-| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings |
+| Corpus | Build, 18 threads | Build, 1 thread | Matcher | w/o strings |
 |---|---:|---:|---:|---:|
 | 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB (peak 5.6 MB) | 1.7 MB (peak 4.8 MB) |
 | 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB (peak 26 MB) | 7.4 MB (peak 23 MB) |
@@ -37,7 +37,7 @@ For the same measurements of the Python `tfidf_matcher`, see
 
 - *Matcher*: the heap the matcher built with `TFIDFMatcher::new` holds, the corpus strings
   included; in brackets, the most heap its build holds at once, beyond its input.
-- *Without the strings*: the same for `builder(3).keep_haystack(false).build(..)`, which never
+- *w/o strings*: the same for `builder(3).keep_haystack(false).build(..)`, which never
   copies the strings (see [Memory](memory.md#building-without-the-strings)). A matcher that drops
   them after the build with `discard_haystack` holds as much, but its build peaks as with them.
 
@@ -52,7 +52,7 @@ Loading a saved index instead of building it takes 0.04 s for the million names;
 The [splitting](how-it-works.md#2-n-grams) changes the n-grams, and so the size of the index and
 the time of a query. For the million names, with trigrams, on one thread:
 
-| Splitting | Query, `hit` | Query, `miss` | Build, 18 threads | Index, saved without the strings |
+| Splitting | Query, `hit` | Query, `miss` | Build, 18 threads | Index, saved w/o strings |
 |---|---:|---:|---:|---:|
 | `WithinWords` (the default) | 1.00 ms | 0.91 ms | 0.27 s | 71 MB |
 | `AcrossWords` | 1.03 ms | 0.91 ms | 0.26 s | 76 MB |

@@ -56,8 +56,8 @@ For 985,694 names, with MessagePack:
 
 | | File | Write | Read |
 |---|---:|---:|---:|
-| With the strings | 96 MB | 0.05 s | 0.04 s |
-| Without the strings | 71 MB | 0.04 s | 0.02 s |
+| w/ strings | 96 MB | 0.05 s | 0.04 s |
+| w/o strings | 71 MB | 0.04 s | 0.02 s |
 
 Reading is about six times faster than building the matcher again (0.25 s on 18 cores, 0.75 s
 on one). The file compresses well if size matters more than load time.

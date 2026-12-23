@@ -7,7 +7,7 @@ document norms) and the **corpus strings**, which it needs only to fill in
 For a corpus of names, the index takes about 73 bytes per document, and the strings their own
 length plus 16 bytes each:
 
-| Corpus | Text | Matcher | Without the strings |
+| Corpus | Text | Matcher | w/o strings |
 |---|---:|---:|---:|
 | 19,989 names | 0.5 MB | 2.5 MB | 1.7 MB |
 | 99,756 names | 2.3 MB | 11.4 MB | 7.4 MB |
