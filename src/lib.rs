@@ -239,6 +239,11 @@ pub struct TFIDFMatcher {
     postings: Postings,
     #[cfg_attr(feature = "serde", serde(with = "persist::packed"))]
     haystack_norm: Vec<f64>,
+    /// `haystack_norm` as `f32`s, each rounded down: half the bytes for the pass that tests
+    /// every document against the floor (see `offer_past_floor`). Made from `haystack_norm`
+    /// when the matcher is built and when it is read back, not saved.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    low_norms: Vec<f32>,
     n_docs: usize,
     ngram_length: usize,
     /// Every posting weight is positive, so a document's running score is nonzero from its first
@@ -292,6 +297,7 @@ impl From<Saved> for TFIDFMatcher {
             haystack: saved.haystack,
             fitted: saved.fitted,
             postings: saved.postings,
+            low_norms: lowered(&saved.haystack_norm),
             haystack_norm: saved.haystack_norm,
             n_docs: saved.n_docs,
             ngram_length: saved.ngram_length,
@@ -1102,6 +1108,23 @@ fn similarity(score: f64, q_norm: f64, norm: f64) -> f64 {
     if denom == 0.0 { 0.0 } else { score / denom }
 }
 
+/// Each of the (non-negative) `norms` as the greatest `f32` not above it.
+fn lowered(norms: &[f64]) -> Vec<f32> {
+    norms
+        .iter()
+        .map(|&norm| {
+            // Rounded to the nearest, and then down if that is above.
+            #[allow(clippy::cast_possible_truncation)]
+            let low = norm as f32;
+            if f64::from(low) > norm {
+                f32::from_bits(low.to_bits() - 1)
+            } else {
+                low
+            }
+        })
+        .collect()
+}
+
 /// Rounds a similarity score to 2 decimal places.
 #[inline]
 fn round_confidence(sim: f64) -> f64 {
@@ -1275,6 +1298,7 @@ impl TFIDFMatcher {
             haystack,
             fitted,
             postings,
+            low_norms: lowered(&haystack_norm),
             haystack_norm,
             n_docs,
             ngram_length: builder.ngram_length,
@@ -1550,7 +1574,8 @@ impl TFIDFMatcher {
     ///
     /// Once the selection is full, nearly no document is taken in — some 300 of a million for
     /// a query — so a cell is first tested as a whole, without a branch per document, which the
-    /// compiler vectorizes; only a cell with a document past the floor is gone over again.
+    /// compiler vectorizes, and against the norms as `f32`s, which are half the bytes to read;
+    /// only a cell with a document past the floor is gone over again, with the exact norms.
     #[inline]
     fn offer_past_floor(
         &self,
@@ -1562,25 +1587,24 @@ impl TFIDFMatcher {
     ) {
         const CELL: usize = 1 << CELL_BITS;
         let norms = &self.haystack_norm[first..first + scores.len()];
-        let cells = scores.chunks_mut(CELL).zip(norms.chunks(CELL));
-        for (cell, (cell_scores, cell_norms)) in cells.enumerate() {
-            if !is_read(cell) {
-                continue;
-            }
+        let lows = &self.low_norms[first..first + scores.len()];
+        let mut offer_cell = |cell: usize, scores: &mut [f64], norms: &[f64], lows: &[f32]| {
             let floor = *floor_dot;
+            // Tested against the lowered norms: for a floor not below 0, a score not above
+            // `low * floor` is not above `norm * floor` either, and a score of 0.0 is above
+            // neither. A negative floor — the selection not full yet, or a corpus of negative
+            // weights — sends the cell to the test of each document.
             // Bitwise, not lazy: a branch would keep the loop from being vectorized.
             #[allow(clippy::needless_bitwise_bool)]
-            let any_past = cell_scores
-                .iter()
-                .zip(cell_norms)
-                .fold(false, |any, (&score, &norm)| {
-                    any | ((score != 0.0) & (score > norm * floor))
+            let any_past = floor < 0.0
+                || scores.iter().zip(lows).fold(false, |any, (&score, &low)| {
+                    any | (score > f64::from(low) * floor)
                 });
             if !any_past {
-                cell_scores.fill(0.0);
-                continue;
+                scores.fill(0.0);
+                return;
             }
-            for (offset, (score, &norm)) in cell_scores.iter_mut().zip(cell_norms).enumerate() {
+            for (offset, (score, &norm)) in scores.iter_mut().zip(norms).enumerate() {
                 let score = std::mem::replace(score, 0.0);
                 if score != 0.0 && score > norm * *floor_dot {
                     let doc = first + cell * CELL + offset;
@@ -1591,6 +1615,22 @@ impl TFIDFMatcher {
                     }
                 }
             }
+        };
+        // Whole cells as arrays, so that their length is known where they are gone over and
+        // cleared; then the few documents after the last whole cell.
+        let (cells, rest) = scores.as_chunks_mut::<CELL>();
+        let (cell_norms, rest_norms) = norms.as_chunks::<CELL>();
+        let (cell_lows, rest_lows) = lows.as_chunks::<CELL>();
+        let whole = cells.len();
+        for (cell, ((scores, norms), lows)) in
+            cells.iter_mut().zip(cell_norms).zip(cell_lows).enumerate()
+        {
+            if is_read(cell) {
+                offer_cell(cell, scores, norms, lows);
+            }
+        }
+        if !rest.is_empty() && is_read(whole) {
+            offer_cell(whole, rest, rest_norms, rest_lows);
         }
     }
 

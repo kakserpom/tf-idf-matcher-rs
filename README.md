@@ -168,9 +168,9 @@ On an Apple M5 Pro (one thread, Rust 1.100, 0.4.3), the time of **one query**:
 
 | Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 22 µs | 34 µs | 22 µs | 34 µs |
-| 99,756 names | 79 µs | 96 µs | 73 µs | 88 µs |
-| 985,694 names | 0.69 ms | 0.70 ms | 0.62 ms | 0.64 ms |
+| 19,989 names | 21 µs | 29 µs | 19 µs | 30 µs |
+| 99,756 names | 65 µs | 80 µs | 60 µs | 73 µs |
+| 985,694 names | 0.55 ms | 0.58 ms | 0.51 ms | 0.53 ms |
 
 Building the matcher, and the heap it holds — with `new`, the corpus strings included, and with
 `builder(3).keep_haystack(false)`, which never holds them. In brackets, the most heap the build
@@ -178,9 +178,9 @@ takes at once, beyond the input:
 
 | Corpus | Build, 18 threads | Build, 1 thread | Matcher | w/o strings |
 |---|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB (peak 5.6 MB) | 1.7 MB (peak 4.8 MB) |
-| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB (peak 26 MB) | 7.4 MB (peak 23 MB) |
-| 985,694 names (23 MB) | 0.25 s | 0.75 s | 110 MB (peak 254 MB) | 72 MB (peak 215 MB) |
+| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.6 MB (peak 5.6 MB) | 1.8 MB (peak 4.8 MB) |
+| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.8 MB (peak 26 MB) | 7.8 MB (peak 23 MB) |
+| 985,694 names (23 MB) | 0.25 s | 0.75 s | 114 MB (peak 254 MB) | 75 MB (peak 215 MB) |
 
 ```sh
 cargo bench --bench names -- --save-baseline before   # then, after a change:

@@ -4,16 +4,16 @@ A matcher holds two things: the **index** (the n-gram vocabulary, the posting li
 document norms) and the **corpus strings**, which it needs only to fill in
 `MatchEntry::haystack`.
 
-For a corpus of names, the index takes about 73 bytes per document, and the strings their own
+For a corpus of names, the index takes about 76 bytes per document, and the strings their own
 length plus 16 bytes each:
 
 | Corpus | Text | Matcher | w/o strings |
 |---|---:|---:|---:|
-| 19,989 names | 0.5 MB | 2.5 MB | 1.7 MB |
-| 99,756 names | 2.3 MB | 11.4 MB | 7.4 MB |
-| 985,694 names | 23 MB | 110 MB | 72 MB |
+| 19,989 names | 0.5 MB | 2.6 MB | 1.8 MB |
+| 99,756 names | 2.3 MB | 11.8 MB | 7.8 MB |
+| 985,694 names | 23 MB | 114 MB | 75 MB |
 
-While it is being built, a matcher needs more: at most about 2.3 times its final size on top of
+While it is being built, a matcher needs more: at most about 2.2 times its final size on top of
 the input (254 MB for the million names; 215 MB without the strings). See [Performance](performance.md) for how these were
 measured.
 
@@ -44,7 +44,7 @@ assert_eq!(result.matches[0].haystack_idx, 0); // the line of the match
 The strings are read a chunk of 65,536 at a time; each chunk is indexed and dropped, so the
 corpus is never in memory as a whole. Searches work exactly as with the strings; only `haystack`
 is empty. A process that builds the matcher of the million names from their file this way, and
-answers the 400 queries of the benchmark, peaks at 267 MB, against 369 MB when it reads the
+answers the 400 queries of the benchmark, peaks at 266 MB, against 369 MB when it reads the
 file into a `Vec<String>` and builds with `new`.
 
 ## Dropping the strings
