@@ -45,7 +45,9 @@ original.
 
 The crate is inspired by the Python package
 [tfidf-matcher](https://pypi.org/project/tfidf-matcher/): the same approach — character n-grams,
-TF–IDF and cosine similarity — in a fast, compact form for Rust.
+TF–IDF and cosine similarity — in a fast, compact form for Rust. Built with
+[`Splitting::WholeString`](how-it-works.md#the-whole-string-as-in-python), a matcher gives the
+same matches as that package; see [the comparison](comparison.md).
 
 ## This book
 

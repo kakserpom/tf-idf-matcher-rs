@@ -1,7 +1,7 @@
 # Preparing the input
 
-The matcher lowercases and NFKD-normalizes text, and splits it into words on anything that is
-not a letter or a digit (see [How matching works](how-it-works.md#1-normalization)). The rest is
+The matcher lowercases and NFKD-normalizes text, and by default splits it into words on anything
+that is not a letter or a digit (see [How matching works](how-it-works.md#1-normalization)). The rest is
 up to you, and much of the quality of the matches comes from it. The rule for everything below:
 **apply the same preparation to the corpus and to the queries.**
 
@@ -29,7 +29,9 @@ map them yourself if they should match `o`, `l`, `ae`. (`ß` the matcher already
 ## Punctuation
 
 The matcher treats punctuation and symbols as spaces: `PUTIN, Vladimir` is `PUTIN Vladimir`, and
-`J. R. R. Tolkien` is `J R R Tolkien` (a similarity of 1 between the two).
+`J. R. R. Tolkien` is `J R R Tolkien` (a similarity of 1 between the two). Over
+[the whole string](how-it-works.md#the-whole-string-as-in-python) it does not: there only `,`
+`-` `.` `/` are removed, and every other character is part of the n-grams.
 
 Hyphens and apostrophes separate words too, so `Jean-Pierre` matches `Jean Pierre` and `O'Brien`
 matches `O Brien`. If your data rather writes such names as one word — `Jeanpierre`, `OBrien` —

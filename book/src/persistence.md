@@ -56,7 +56,7 @@ For 985,694 names, with MessagePack:
 | | File | Write | Read |
 |---|---:|---:|---:|
 | With the strings | 96 MB | 0.05 s | 0.04 s |
-| After `discard_haystack` | 71 MB | 0.04 s | 0.02 s |
+| Without the strings | 71 MB | 0.04 s | 0.02 s |
 
 Reading is about six times faster than building the matcher again (0.25 s on 18 cores, 0.75 s
 on one). The file compresses well if size matters more than load time.
@@ -65,8 +65,10 @@ on one). The file compresses well if size matters more than load time.
 
 Each matcher writes its own copy of the corpus strings, and a matcher read back shares them with
 no other. If you keep several matchers over one large corpus (see
-[Memory and shared corpora](memory.md)), call `discard_haystack` before writing them, store the
-strings once on your own, and look matches up by `haystack_idx`.
+[Memory and shared corpora](memory.md)), build them without the strings
+([`keep_haystack(false)`](memory.md#building-without-the-strings)) or call `discard_haystack`
+before writing them, store the strings once on your own, and look matches up by
+`haystack_idx`. A matcher read back without the strings is as one built without them.
 
 ## Compatibility
 

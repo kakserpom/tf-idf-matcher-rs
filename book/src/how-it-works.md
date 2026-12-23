@@ -21,8 +21,8 @@ do about it.
 
 ## 2. N-grams
 
-The string is split into **words**: runs of letters and digits, with the combining marks that go
-with them. Everything else — whitespace, punctuation, symbols — separates words and is not part of
+By default, the string is split into **words**: runs of letters and digits, with the combining
+marks that go with them. Everything else — whitespace, punctuation, symbols — separates words and is not part of
 any n-gram, so `PUTIN, Vladimir`, `Putin Vladimir` and `putin-vladimir` are the same two words.
 The words are joined with `_`, and `_` is added at both ends. With trigrams, `Lets get rusty`
 becomes `_lets_get_rusty_` and gives
@@ -163,7 +163,7 @@ value, so two matches shown as `0.73` can still be in a definite order.
 
 ## What the numbers look like
 
-On a small corpus, with trigrams:
+On a small corpus, with trigrams and the defaults:
 
 | Query | Document | Confidence |
 |---|---|---:|
@@ -172,7 +172,7 @@ On a small corpus, with trigrams:
 | `vladimr putn` | `Vladimir Putin` | 0.73 |
 | `joe bidden` | `Joe Biden` | 0.94 |
 | `joe bidden` | `Joseph Robinette Biden` | 0.35 |
-| `Jose Marti` | `José Martí` | 0.45 |
+| `Jose Marti` | `José Martí` | 0.60 |
 
 The scores depend on the corpus: the same pair can score differently in another corpus, because
 the idf of their n-grams is different there. So a threshold that works ("treat 0.8 and above as a

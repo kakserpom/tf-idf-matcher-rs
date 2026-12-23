@@ -32,12 +32,36 @@ let matcher = TFIDFMatcher::new(corpus, 3)?;
 # Ok::<(), tf_idf_matcher::MatcherError>(())
 ```
 
-`&str`, `String` and anything else that is `Into<String>` will do. The matcher keeps its own copy
-of the strings. `3` — trigrams — is the usual choice; see
+`&str`, `String` and anything else that is `Into<String>` will do. The matcher keeps the strings,
+to return them with the matches. `3` — trigrams — is the usual choice; see
 [Choosing the n-gram length](ngram-length.md).
 
-Building takes time in proportion to the size of the corpus (about half a second per million
-names on a modern machine, using all cores), so build a matcher once and keep it.
+Building takes time in proportion to the size of the corpus (about a quarter of a second per
+million names on a modern machine, using all cores), so build a matcher once and keep it — or
+[save it](persistence.md) and load it at the next start.
+
+## Choices at build time
+
+`new` makes three choices for you. `TFIDFMatcher::builder` makes them yours:
+
+```rust
+use tf_idf_matcher::{QueryWeighting, Splitting, TFIDFMatcher};
+
+let matcher = TFIDFMatcher::builder(3)
+    .splitting(Splitting::AcrossWords)       // default: Splitting::WithinWords
+    .query_weighting(QueryWeighting::Count)  // default: QueryWeighting::CorpusIdf
+    .keep_haystack(false)                    // default: true
+    .build(["Vladimir Putin", "Joe Biden"])?;
+# Ok::<(), tf_idf_matcher::MatcherError>(())
+```
+
+| Choice | What it decides | See |
+|---|---|---|
+| `splitting` | how a string is cut into n-grams: within words, so that word order does not matter; across words too; or over the whole string, as the Python `tfidf_matcher` does | [N-grams](how-it-works.md#2-n-grams) |
+| `query_weighting` | how a query's n-grams are weighted; it can also be changed later | [Weights](how-it-works.md#3-weights) |
+| `keep_haystack` | whether the matcher keeps the corpus strings; without them a match is known by its index, and the build never holds the whole corpus | [Memory](memory.md#building-without-the-strings) |
+
+The defaults suit most uses; the rest of this chapter keeps to them.
 
 ## Searching
 

@@ -163,9 +163,9 @@ On an Apple M5 Pro (one thread, Rust 1.100, 0.4.0), the time of **one query**:
 
 | Corpus | `listed`, top 30 | `listed`, top 70 | `clean`, top 30 | `clean`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 76 µs | 83 µs | 74 µs | 80 µs |
-| 99,756 names | 109 µs | 118 µs | 97 µs | 107 µs |
-| 985,694 names | 1.02 ms | 1.03 ms | 0.92 ms | 0.93 ms |
+| 19,989 names | 73 µs | 80 µs | 71 µs | 81 µs |
+| 99,756 names | 111 µs | 119 µs | 101 µs | 108 µs |
+| 985,694 names | 1.05 ms | 1.12 ms | 0.97 ms | 1.03 ms |
 
 Building the matcher, the heap it holds (the corpus strings included, and without them) and the
 most heap the build takes at once, beyond the input — with `new`, and with

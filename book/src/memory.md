@@ -92,7 +92,9 @@ let matcher = TFIDFMatcher::from_shared(Arc::clone(&corpus), 3)?;
 ```
 
 `discard_haystack` on one matcher drops only that matcher's reference; the strings are freed once
-every matcher holding them has discarded them (and you have dropped your own `Arc`).
+every matcher holding them has discarded them (and you have dropped your own `Arc`). A matcher
+built with `TFIDFMatcher::builder(n).keep_haystack(false).build_shared(..)` reads the shared
+strings for its build and does not keep a reference at all.
 
 ## Memory per thread
 

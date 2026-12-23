@@ -27,13 +27,14 @@ The same queries against the same small corpus:
 | `Putin Vladimir` | `J. R. R. Tolkien` | 0.13 | — (no match) |
 
 Bigrams raise the scores of near matches and also produce matches that trigrams would not return
-at all.
+at all. With bigrams, the n-grams [across words](how-it-works.md#n-grams-across-words) are the
+same as within words: no bigram runs from one word into the next.
 
 ## Longer n-grams
 
 With 4 and more, a single typo breaks most n-grams of a short word, and the shortest words give
-none at all: with 4-grams a one-letter word — an initial — is not seen by the matcher. They can fit long strings with few errors —
-titles, addresses — but measure before choosing them.
+none at all: with 4-grams a one-letter word — an initial — is not seen by the matcher. They can
+fit long strings with few errors — titles, addresses — but measure before choosing them.
 
 ## Using both
 

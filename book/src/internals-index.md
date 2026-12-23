@@ -2,13 +2,14 @@
 
 This chapter and the next describe how the matcher is built inside. Nothing here is needed to use
 the crate; it is for those who want to know where the speed and the memory go, or to work on the
-code (`src/lib.rs`, `src/vectorizer.rs`).
+code (`src/lib.rs`; `src/split.rs` cuts a text into n-grams, `src/vectorizer.rs` learns the
+vocabulary and counts them).
 
 ## What a matcher holds
 
 | Part | What it is |
 |---|---|
-| `haystack` | the corpus strings, an `Arc<[Box<str>]>` |
+| `haystack` | the corpus strings, an `Arc<[Box<str>]>` — empty if the matcher does not keep them |
 | vocabulary | n-gram → feature index, a `HashMap<String, usize>` |
 | postings | for each feature, the documents that contain it and its weight in each |
 | norms | the length `|d|` of each document's weight vector, an `f64` per document |
@@ -39,14 +40,21 @@ same `f64` values, so the scores are not affected.
 
 ## Building
 
-Building happens in `TFIDFMatcher::from_shared` (which `new` calls):
+Building happens in `Builder::build` and `Builder::build_shared` (which `new` and `from_shared`
+call):
 
-1. **Counting**, a chunk of 65,536 documents at a time. The documents of a chunk are turned into
-   n-gram strings and normalized in parallel; their n-grams are entered into the vocabulary one
-   after another in document order, so feature indices do not depend on the thread count; then
-   each document is turned into a sorted list of feature ids, in parallel. The n-gram strings of
-   the chunk are dropped before the next chunk: they are several times the size of the text, and
-   holding all of them at once would be most of the memory a build needs.
+1. **Counting**, a chunk of 65,536 documents at a time. `build` takes the chunk from its
+   iterator, and after counting keeps the strings or drops them (`keep_haystack`); `build_shared`
+   reads the chunks of the shared corpus. Each document is written out once, normalized, into a
+   buffer of its worker thread — `_lets_get_rusty_` — and its n-grams are slices of that buffer:
+   no string is made per n-gram. In three passes:
+   - in parallel, each document's n-grams are looked up in the vocabulary as it was before the
+     chunk, and become feature ids — or a mark, for an n-gram not in it yet;
+   - in document order, the n-grams not found are entered into the vocabulary, from the prepared
+     text of just the documents that have them (copied out of the buffer in the first pass). So the feature ids
+     follow the first occurrence of each n-gram in the corpus, whatever the thread count; after
+     the first chunk, few documents have an n-gram the vocabulary does not;
+   - in parallel, each document's ids are sorted into its list.
 2. **Document frequencies** are counted from those lists, and from them the idf of each feature.
 3. **Norms** and **postings** are made directly from the counts and the idf, with no matrix in
    between. Since the documents are visited in order, each feature's list comes out sorted.

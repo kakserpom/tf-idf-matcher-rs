@@ -25,8 +25,9 @@ empty list.
 
 ## `find_with_ties`
 
-Ties are common with names: the same words in another order have the same n-grams, so
-`Vladimir Putin` and `Putin Vladimir` always score the same. With `find(.., 1)`, only the first of
+Ties are common with names: with the n-grams within words (the default), the same words in
+another order have the same n-grams, so `Vladimir Putin` and `Putin Vladimir` always score the
+same. With `find(.., 1)`, only the first of
 them in the corpus is returned, and the other is lost for no reason but its position.
 
 `find_with_ties` returns every document as similar as the last of the `top_k`:
@@ -112,7 +113,9 @@ not listed, so `features(q).is_empty()` tells you in advance that `q` can match 
 ## Reading the results
 
 `Needle` and `MatchEntry` borrow from the matcher and the query: `haystack` points into the
-matcher's corpus, `needle` is the query you passed. Copy what you need (`haystack_idx`,
+matcher's corpus, `needle` is the query you passed. A matcher built without the strings
+([`keep_haystack(false)`](memory.md#building-without-the-strings)) or after `discard_haystack`
+gives an empty `haystack`; `haystack_idx` is always there. Copy what you need (`haystack_idx`,
 `haystack.to_owned()`) if the results must outlive either.
 
 `Needle::debug_print` prints the matches as a table, for a quick look during development.
