@@ -26,9 +26,16 @@ if command -v taskset >/dev/null; then pin=(taskset -c "${TFIDF_BENCH_CORE:-2}")
 bits_list=(${TFIDF_BLOCK_RANGE:-9 10 11 12 13 14 15})
 for bits in "${bits_list[@]}"; do
   echo "building with blocks of 2^$bits ..." >&2
-  TFIDF_BLOCK_BITS=$bits cargo bench --bench block_sizes --no-run -q 2>/dev/null
+  if ! TFIDF_BLOCK_BITS=$bits cargo bench --bench block_sizes --no-run -q; then
+    echo "the build with blocks of 2^$bits failed" >&2
+    exit 1
+  fi
   bin=$(TFIDF_BLOCK_BITS=$bits cargo bench --bench block_sizes --no-run --message-format=json 2>/dev/null \
     | grep -o '"executable":"[^"]*block_sizes[^"]*"' | tail -1 | cut -d'"' -f4)
+  if [ -z "$bin" ]; then
+    echo "no block_sizes executable found for 2^$bits" >&2
+    exit 1
+  fi
   cp "$bin" "target/block_sizes_$bits"
 done
 
