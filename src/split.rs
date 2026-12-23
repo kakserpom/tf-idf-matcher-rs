@@ -109,7 +109,7 @@ impl Tokenizer for Splitter {
         Splitter::prepare(self, doc, out);
     }
 
-    fn for_each_token<'a>(&self, prepared: &'a str, f: impl FnMut(&'a str)) {
+    fn for_each_token(&self, prepared: &str, f: impl FnMut(&str)) {
         self.ngrams(prepared).for_each(f);
     }
 }

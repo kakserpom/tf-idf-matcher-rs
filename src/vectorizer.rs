@@ -204,7 +204,7 @@ pub(crate) trait Tokenizer: Sync {
     /// Writes into `out` (cleared first) what the tokens of `doc` are cut from.
     fn prepare(&self, doc: &str, out: &mut String);
     /// Calls `f` with each token of `prepared` (as [`Self::prepare`] writes it), in order.
-    fn for_each_token<'a>(&self, prepared: &'a str, f: impl FnMut(&'a str));
+    fn for_each_token(&self, prepared: &str, f: impl FnMut(&str));
 }
 
 /// Documents per chunk of [`Fitting::add`]: enough for its parallel passes to pay off.
@@ -323,7 +323,7 @@ impl Tokenizer for Whitespace {
         out.push_str(doc);
     }
 
-    fn for_each_token<'a>(&self, prepared: &'a str, f: impl FnMut(&'a str)) {
+    fn for_each_token(&self, prepared: &str, f: impl FnMut(&str)) {
         prepared.split_whitespace().for_each(f);
     }
 }
