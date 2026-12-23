@@ -23,8 +23,8 @@ The two are not the same algorithm, so they do not give the same matches:
 
 | | Python | Rust |
 |---|---|---|
-| N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends |
-| Word order | partly kept (n-grams across words) | ignored |
+| N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends; or [across words](how-it-works.md#n-grams-across-words) too |
+| Word order | partly kept (n-grams across words) | ignored (the default); or partly kept |
 | Normalization | lowercase; removes `,` `-` `.` `/` | NFKD and lowercase, `ß` as `ss`, `ς` as `σ`; every character other than a letter or digit separates words |
 | Query weights | idf of the corpus | idf of the corpus (the default), or the counts alone |
 | Search | every document scored, as a sparse matrix product | inverted index; only documents sharing an n-gram, with pruning |
@@ -113,8 +113,11 @@ puts it first, in the top 10 and in the top 30:
 | | Rust | 98.5% | 100% | 100% |
 | 985,694 | Python | 99.5% | 100% | 100% |
 | | Rust | 97.0% | 99.5% | 100% |
+| | Rust, across words | 99.5% | 100% | 100% |
 
-*Rust* is the default weighting of the query. With
+*Rust* is the default: n-grams within words, and the query weighted by the corpus idf. *Rust,
+across words* is built with [`Splitting::AcrossWords`](how-it-works.md#n-grams-across-words); at
+the smaller sizes it has 99.5% and 100% first, and the right name in the top 10 for every query. With
 [`QueryWeighting::Count`](how-it-works.md#weighting-the-query-by-its-counts) Rust has 99.5%, 99.0%
 and 97.0% first, and the right name in the top 10 for every query at all three sizes.
 
@@ -129,12 +132,39 @@ in five cases where Python has it first:
   earlier in the corpus comes first; [`find_with_ties`](searching.md#find_with_ties) returns both.
 
 The n-grams that run across words keep some of the word order for Python and help it in such
-cases. One more query, `VYeAOV Khykuolo`, neither puts first: Python has the right name fifth,
+cases; built with `Splitting::AcrossWords`, Rust has them too, and puts the right name first for
+199 of the 200 queries, as Python does. One more query, `VYeAOV Khykuolo`, neither puts first: Python has the right name fifth,
 Rust fifteenth, after several names with the same given name and a surname ending in `-IAOV`.
 
 Measured on 2,000 queries of the same kind rather than 200, Rust puts the right name first for
 99.0% of them at 100,000 names and 94.9% at a million, and has it in the top 10 for 99.9% and
 99.2%.
+
+### Words in another order
+
+The `listed` queries have their words in the order of the names they were made from, which is
+what n-grams across words reward. With the first word of each query moved to the end
+(`DAIOV Deumor` for `Dmumor DAIOV`, `Vladimir PUTIN` for `PUTIN, Vladimir`), as when a list
+writes `SURNAME, Given` and the queries come as `Given SURNAME`:
+
+| Corpus | | First | Top 10 | Top 30 |
+|---|---|---:|---:|---:|
+| 19,989 | Python | 94.0% | 98.5% | 100% |
+| | Rust | 99.5% | 100% | 100% |
+| | Rust, across words | 99.0% | 100% | 100% |
+| 99,756 | Python | 86.0% | 98.5% | 99.5% |
+| | Rust | 98.5% | 100% | 100% |
+| | Rust, across words | 98.5% | 100% | 100% |
+| 985,694 | Python | 80.0% | 90.5% | 96.0% |
+| | Rust | 97.0% | 99.5% | 100% |
+| | Rust, across words | 92.0% | 99.0% | 100% |
+
+Rust within words gives the same results as with the words in order: the n-grams are the same.
+Across words it loses some of the first places, and still has every right name in the top 30.
+Python loses more: at a million names the right name is not in its top 30 for 4% of the
+queries.
+
+### Agreement
 
 The two agree on the best match for 97–100% of the `listed` queries, and for 43–68% of the `clean`
 ones, which have no right answer and many near-equal candidates; their top 30 have 57–75% of
@@ -148,8 +178,11 @@ their documents in common.
   corpora; for queries that come one at a time it is slowest.
 - **Memory.** Rust takes about 15 times less at a million names — almost 50 times less when it
   loads a saved index without the strings — and its memory does not grow with the batch.
-- **Matches.** Comparable: both have the right answer in the top 30 every time; Python puts it
-  first a little more often on the largest corpus, at the cost of being sensitive to word order.
+- **Matches.** Comparable when the words come in the order of the corpus: both have the right
+  answer in the top 30 every time, and Python puts it first a little more often on the largest
+  corpus — as often as Rust built with n-grams across words. When the words come in another
+  order, Python falls behind: at a million names it has the right name first for 80% of the
+  queries, against 97% for Rust (92% across words).
 - **Use.** `tfidf_matcher` is one function for a one-off job matching two lists in a notebook.
   `tf-idf-matcher` keeps the index, answers queries as they come, from many threads, and can save
   the index to disk.

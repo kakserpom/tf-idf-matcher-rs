@@ -90,6 +90,25 @@ pub enum QueryWeighting {
     Count,
 }
 
+/// How a text is split into n-grams (see [`TFIDFMatcher::new_with_splitting`]). Either way the
+/// text is split into words first, and `_` marks where each word starts and ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum Splitting {
+    /// N-grams within words only: `Lets get` gives `_le let ets ts_ _ge get et_`. The order of
+    /// the words is not seen — `Ivanov Petr` and `Petr Ivanov` have the same n-grams — so a
+    /// name matches whichever way round its words are written.
+    #[default]
+    WithinWords,
+    /// Also the n-grams that run from one word into the next: `Lets get` gives, with trigrams,
+    /// `s_g` besides. They keep some of the order of the words: a query in the order of the
+    /// document gains on one in another order, and of two documents that share the query's
+    /// words, the one with them in its order comes first. With bigrams the two are the same, as
+    /// no bigram runs across two words.
+    AcrossWords,
+}
+
 /// A TF-IDF based string matcher for finding approximate matches in a corpus.
 ///
 /// Retrieval uses an inverted index (`postings`: feature -> `[(doc, weight)]`) rather than a dense
@@ -120,6 +139,9 @@ pub struct TFIDFMatcher {
     /// bincode does not read such an index).
     #[cfg_attr(feature = "serde", serde(default))]
     query_weighting: QueryWeighting,
+    /// How the corpus and the queries are split into n-grams.
+    #[cfg_attr(feature = "serde", serde(default))]
+    splitting: Splitting,
     /// The cell bounds of the blocked scorer (see [`Cells`]), made of the postings when the
     /// matcher is built and when it is read back (they are not saved); `None` for a corpus the
     /// blocked scorer does not search or they do not pay for.
@@ -143,6 +165,8 @@ struct Saved {
     positive_weights: bool,
     #[serde(default)]
     query_weighting: QueryWeighting,
+    #[serde(default)]
+    splitting: Splitting,
 }
 
 #[cfg(feature = "serde")]
@@ -163,6 +187,7 @@ impl From<Saved> for TFIDFMatcher {
             ngram_length: saved.ngram_length,
             positive_weights: saved.positive_weights,
             query_weighting: saved.query_weighting,
+            splitting: saved.splitting,
             cells,
         }
     }
@@ -948,8 +973,16 @@ impl TFIDFMatcher {
             .filter(|word| !word.is_empty())
     }
 
-    /// The n-grams of `text` (see [`Self::normalize`] and [`Self::words`]), separated by spaces.
+    /// The n-grams of `text` (see [`Self::normalize`] and [`Self::words`]), separated by spaces,
+    /// split [within words](Splitting::WithinWords).
+    #[cfg(test)]
     fn text_into_ngrams(text: &str, n: usize) -> String {
+        Self::split_into_ngrams(text, n, Splitting::WithinWords)
+    }
+
+    /// The n-grams of `text` (see [`Self::normalize`] and [`Self::words`]), separated by spaces,
+    /// split as `splitting` says.
+    fn split_into_ngrams(text: &str, n: usize, splitting: Splitting) -> String {
         let text = &Self::normalize(text);
         // Pre-calculate capacity: text length + underscores + 2 boundary chars
         let word_count = Self::words(text).count();
@@ -977,8 +1010,11 @@ impl TFIDFMatcher {
         let mut result = String::with_capacity(ngram_count * (n + 1));
 
         for i in 0..=chars.len() - n {
-            // Skip n-grams that cross word boundaries (have _ in middle)
-            if n > 2 && chars[i + 1..i + n - 1].contains(&'_') {
+            // Within words, skip the n-grams that run across two (with a `_` inside).
+            if splitting == Splitting::WithinWords
+                && n > 2
+                && chars[i + 1..i + n - 1].contains(&'_')
+            {
                 continue;
             }
             if !result.is_empty() {
@@ -1029,6 +1065,30 @@ impl TFIDFMatcher {
         Self::from_shared(haystack, ngram_length)
     }
 
+    /// [`Self::new`], with the n-grams split as `splitting` says; [`Self::new`] splits them
+    /// [within words](Splitting::WithinWords).
+    ///
+    /// # Errors
+    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    ///
+    /// # Panics
+    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
+    /// document indices as `u32`).
+    pub fn new_with_splitting<T>(
+        haystack: impl IntoIterator<Item = T>,
+        ngram_length: usize,
+        splitting: Splitting,
+    ) -> Result<Self, MatcherError>
+    where
+        T: Into<String>,
+    {
+        let haystack: Arc<[Box<str>]> = haystack
+            .into_iter()
+            .map(|s| s.into().into_boxed_str())
+            .collect();
+        Self::from_shared_with_splitting(haystack, ngram_length, splitting)
+    }
+
     /// Creates a new TF-IDF matcher over a corpus shared with other matchers — typically
     /// [`Self::shared_haystack`] of a matcher with another n-gram length — without copying it.
     ///
@@ -1043,8 +1103,25 @@ impl TFIDFMatcher {
         haystack: Arc<[Box<str>]>,
         ngram_length: usize,
     ) -> Result<Self, MatcherError> {
+        Self::from_shared_with_splitting(haystack, ngram_length, Splitting::default())
+    }
+
+    /// [`Self::from_shared`], with the n-grams split as `splitting` says.
+    ///
+    /// # Errors
+    /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
+    ///
+    /// # Panics
+    /// Panics if the corpus contains more than `u32::MAX` documents (the inverted index stores
+    /// document indices as `u32`).
+    #[must_use = "building a matcher is costly"]
+    pub fn from_shared_with_splitting(
+        haystack: Arc<[Box<str>]>,
+        ngram_length: usize,
+        splitting: Splitting,
+    ) -> Result<Self, MatcherError> {
         let (fitted, rows, doc_freqs) = Vectorizer::fit_counts_with(haystack.len(), |i| {
-            Self::text_into_ngrams(&haystack[i], ngram_length)
+            Self::split_into_ngrams(&haystack[i], ngram_length, splitting)
         });
         let n_docs = rows.len();
         // A posting's weight is its count times the feature's idf — the value `transform` stores —
@@ -1082,6 +1159,7 @@ impl TFIDFMatcher {
             ngram_length,
             positive_weights,
             query_weighting: QueryWeighting::default(),
+            splitting,
             cells,
         })
     }
@@ -1107,6 +1185,18 @@ impl TFIDFMatcher {
         self.query_weighting
     }
 
+    /// How the corpus and the queries are split into n-grams (see
+    /// [`Self::new_with_splitting`]).
+    #[must_use]
+    pub fn splitting(&self) -> Splitting {
+        self.splitting
+    }
+
+    /// The n-grams of a needle, split as the corpus was.
+    fn needle_ngrams(&self, needle: &str) -> String {
+        Self::split_into_ngrams(needle, self.ngram_length, self.splitting)
+    }
+
     /// A needle's vector and its norm. With [`QueryWeighting::CorpusIdf`] each of its n-grams the
     /// corpus has is weighted as in a document — its count times the corpus's idf, made the same
     /// way from the feature's document frequency (the length of its posting list) — so a needle
@@ -1114,7 +1204,7 @@ impl TFIDFMatcher {
     /// [`QueryWeighting::Count`] the weight is the count. N-grams the corpus does not have are
     /// left out.
     fn query_vector(&self, needle: &str) -> (CsVec<f64>, f64) {
-        let ngrams = Self::text_into_ngrams(needle, self.ngram_length);
+        let ngrams = self.needle_ngrams(needle);
         let (indices, values): (Vec<usize>, Vec<f64>) = self
             .fitted
             .feature_counts(&ngrams)
@@ -1437,7 +1527,7 @@ impl TFIDFMatcher {
     /// Useful for debugging and understanding which n-grams are matched.
     #[must_use]
     pub fn features(&self, needle: &str) -> Vec<usize> {
-        let needle_ngrams = Self::text_into_ngrams(needle, self.ngram_length);
+        let needle_ngrams = self.needle_ngrams(needle);
         self.fitted
             .feature_counts(&needle_ngrams)
             .into_iter()

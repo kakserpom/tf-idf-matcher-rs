@@ -15,7 +15,9 @@
 ## Why do `Ivanov Petr` and `Petr Ivanov` always tie?
 
 Word order is not seen: the n-grams that would span two words are left out. Use `find_with_ties`
-to get all of the tied documents instead of the first in the corpus.
+to get all of the tied documents instead of the first in the corpus, or build the matcher with
+[`Splitting::AcrossWords`](how-it-works.md#n-grams-across-words) to put the one in the query's
+order first.
 
 ## Why is `Müller` far from `Muller`?
 

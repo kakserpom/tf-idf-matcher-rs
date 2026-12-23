@@ -152,8 +152,13 @@ fn blocked_scorer_matches_scan() {
     let mut sorted = corpus.clone();
     sorted.sort();
     for (corpus, with_cells) in [(corpus.clone(), false), (corpus, true), (sorted, true)] {
-        for n in [2, 3] {
-            let mut matcher = TFIDFMatcher::new(corpus.iter().cloned(), n).unwrap();
+        for (n, splitting) in [
+            (2, Splitting::WithinWords),
+            (3, Splitting::WithinWords),
+            (3, Splitting::AcrossWords),
+        ] {
+            let mut matcher =
+                TFIDFMatcher::new_with_splitting(corpus.iter().cloned(), n, splitting).unwrap();
             assert!(matcher.positive_weights);
             // With the cell bounds whatever their share of the postings, and without them.
             let cells = with_cells
@@ -820,4 +825,70 @@ fn normalizing_twice_is_normalizing_once() {
             c as u32
         );
     }
+}
+
+/// Across words, the n-grams that run from one word into the next are made too: with bigrams
+/// there are none, so the two splittings are the same.
+#[test]
+fn n_grams_across_words() {
+    let across =
+        |text: &str, n: usize| TFIDFMatcher::split_into_ngrams(text, n, Splitting::AcrossWords);
+    assert_eq!(across("Lets get", 3), "_le let ets ts_ s_g _ge get et_");
+    assert_eq!(
+        across("PUTIN, Vladimir", 4),
+        "_put puti utin tin_ in_v n_vl _vla vlad ladi adim dimi imir mir_"
+    );
+    for text in ["Lets get rusty", "PUTIN, Vladimir", "a b c"] {
+        assert_eq!(across(text, 2), TFIDFMatcher::text_into_ngrams(text, 2));
+    }
+}
+
+/// Within words the order of the words is not seen; across words a document with the query's
+/// words in its order comes first, and a copy scores 1 either way.
+#[test]
+fn the_order_of_the_words_across_words() {
+    let corpus = ["Ivanov Petr", "Petr Ivanov", "Joe Biden"];
+    let within = TFIDFMatcher::new(corpus, 3).unwrap();
+    assert_eq!(within.splitting(), Splitting::WithinWords);
+    let across = TFIDFMatcher::new_with_splitting(corpus, 3, Splitting::AcrossWords).unwrap();
+    assert_eq!(across.splitting(), Splitting::AcrossWords);
+
+    let tied = within.find("petr ivanov", 2).unwrap();
+    assert_eq!(tied.matches[0].confidence, tied.matches[1].confidence);
+    for (query, first) in [("petr ivanov", 1), ("IVANOV, Petr", 0)] {
+        let found = across.find(query, 2).unwrap();
+        assert_eq!(found.matches[0].haystack_idx, first, "{query}");
+        assert_eq!(found.matches[0].confidence, 1.0, "{query}");
+        assert!(found.matches[1].confidence < 1.0, "{query}");
+    }
+    let shared = TFIDFMatcher::from_shared_with_splitting(
+        Arc::clone(across.shared_haystack()),
+        3,
+        Splitting::AcrossWords,
+    )
+    .unwrap();
+    assert_eq!(
+        shared.features("petr ivanov"),
+        across.features("petr ivanov")
+    );
+}
+
+/// The splitting is saved with the matcher, and a query read back is split as the corpus was.
+#[cfg(feature = "serde")]
+#[test]
+fn the_splitting_is_saved() {
+    let matcher =
+        TFIDFMatcher::new_with_splitting(["Ivanov Petr", "Petr Ivanov"], 3, Splitting::AcrossWords)
+            .unwrap();
+    let back: TFIDFMatcher = rmp_serde::from_slice(&rmp_serde::to_vec(&matcher).unwrap()).unwrap();
+    assert_eq!(back.splitting(), Splitting::AcrossWords);
+    assert_eq!(
+        back.find("ivanov petr", 1).unwrap().matches[0].haystack_idx,
+        0
+    );
+
+    let mut json: serde_json::Value = serde_json::to_value(&matcher).unwrap();
+    json.as_object_mut().unwrap().remove("splitting").unwrap();
+    let old: TFIDFMatcher = serde_json::from_value(json).unwrap();
+    assert_eq!(old.splitting(), Splitting::WithinWords);
 }

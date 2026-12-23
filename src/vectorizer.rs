@@ -2,10 +2,10 @@
 //!
 //! This replaces the previous dependency on `linfa-preprocessing`. The matcher only ever used a
 //! whitespace tokenizer with a `(1, 1)` n-gram range (the n-gram construction lives in
-//! [`crate::TFIDFMatcher::text_into_ngrams`]), so the vectorizer boils down to: build a
+//! [`crate::TFIDFMatcher::split_into_ngrams`]), so the vectorizer boils down to: build a
 //! token -> feature-index vocabulary, then map documents to a sparse TF-IDF matrix.
 //!
-//! The tokens come normalized (see [`crate::TFIDFMatcher::text_into_ngrams`]), and are split on
+//! The tokens come normalized (see [`crate::TFIDFMatcher::split_into_ngrams`]), and are split on
 //! whitespace as they are. The IDF follows linfa's default for the corpus:
 //! * the IDF uses the `Smooth` method, `ln((1 + n) / (1 + df)) + 1`, over the corpus.
 //!

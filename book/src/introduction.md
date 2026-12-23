@@ -24,7 +24,8 @@ original.
 ## What it is good at
 
 - **Typos and transliteration variants**: `Zelenskyy` / `Zelensky` / `Zelenskiy`.
-- **Word order**: `PUTIN Vladimir` and `Vladimir Putin` are the same string to the matcher.
+- **Word order**: `PUTIN Vladimir` and `Vladimir Putin` are the same string to the matcher —
+  or, [across words](how-it-works.md#n-grams-across-words), close strings, the same order first.
 - **Partial matches**: `Joe Biden` against `Joseph Robinette Biden`.
 - **Large corpora**: a query over a million names takes about a millisecond on one core, and
   queries can run on all cores at once.

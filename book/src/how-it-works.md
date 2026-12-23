@@ -40,6 +40,42 @@ n-grams that would run across two words (`s_g`) are left out — with bigrams th
 
 A document is the *multiset* of its n-grams: an n-gram that occurs twice counts twice.
 
+### N-grams across words
+
+The n-grams that run across two words can be kept instead, by building the matcher with
+`Splitting::AcrossWords`:
+
+```rust
+use tf_idf_matcher::{Splitting, TFIDFMatcher};
+
+let matcher = TFIDFMatcher::new_with_splitting(
+    ["Ivanov Petr", "Petr Ivanov"],
+    3,
+    Splitting::AcrossWords,
+)?;
+let found = matcher.find("IVANOV, Petr", 2)?;
+assert_eq!(found.matches[0].haystack_idx, 0);  // the same order first
+assert_eq!(found.matches[0].confidence, 1.0);
+assert!(found.matches[1].confidence < 1.0);    // the other order a little below
+# Ok::<(), tf_idf_matcher::MatcherError>(())
+```
+
+`Lets get rusty` then gives `s_g` and `t_r` besides the n-grams above. They tie each word to the
+next, so they keep some of the word order: a document with the query's words in the same order
+gains on the others. This helps where a misspelt word leaves a query with little to tell the
+right name from one that shares its other words (see [the comparison](comparison.md#matches)),
+and costs where the order of the words differs between the corpus and the queries — `SURNAME,
+Given` against `Given SURNAME` — although the other order still shares most of the n-grams.
+
+| | `WithinWords` (the default) | `AcrossWords` |
+|---|---|---|
+| `Putin Vladimir` against `Vladimir Putin` | 1 | a little below 1 |
+| A misspelt word next to correctly spelt ones | the right name may come after others sharing those words | the right name is held up by the n-grams across its words |
+| The index | | about 7% larger for names, as fast to search |
+
+With bigrams the two are the same: no bigram runs across two words. The splitting is chosen when
+the matcher is built — the index is made of it — and is saved with the matcher.
+
 `TFIDFMatcher::features` returns the n-grams of a query that the corpus also has (as feature
 indices), which is useful to see why something did or did not match.
 
@@ -62,7 +98,8 @@ A **query** is weighted the same way, with the idf of the corpus. N-grams the co
 have are left out, as they cannot match anything. So:
 
 - **An exact copy of a document scores 1** — and so does the same name written with other
-  punctuation or in another word order, since it has the same n-grams.
+  punctuation or (within words, the default) in another word order, since it has the same
+  n-grams.
 - **A query's scores depend only on the query and the corpus**, not on what else is searched at
   the same time.
 
