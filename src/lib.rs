@@ -303,15 +303,13 @@ impl From<Saved> for TFIDFMatcher {
     }
 }
 
-/// Per-thread scratch for the sparse score accumulator, reused across queries so scoring allocates
-/// nothing steady-state. `scores` is indexed by document, and as long as a power of two, so that
-/// a document masked with its length less one is within it (see `top_k_matches_scan`);
-/// `touched` lists the documents given a nonzero score this query, so only those are read back
-/// and reset (never the whole corpus).
+/// Per-thread scratch for the scan, reused across queries so scoring allocates nothing
+/// steady-state: the scores, indexed by document, all 0.0 between searches. It is as long as a
+/// power of two, so that a document masked with its length less one is within it (see
+/// `top_k_matches_scan`).
 #[derive(Default)]
 struct ScoreScratch {
     scores: Vec<f64>,
-    touched: Vec<u32>,
 }
 
 /// The inverted index, feature-major and flattened. Within a feature the weights take only a
@@ -668,8 +666,7 @@ impl Cells {
     }
 }
 
-/// Documents per block of the blocked scorer: its block-local score array is 32 KiB, and up to
-/// 16 KiB more of touched documents. On an Apple M5 Pro this is the fastest: 2^11 is 4–6%
+/// Documents per block of the blocked scorer: its block-local score array is 32 KiB. On an Apple M5 Pro this is the fastest: 2^11 is 4–6%
 /// slower, 2^10 9–10% (from what is done once per block), 2^14 10–12% and 2^15 27%, though its
 /// 128 KiB L1 would hold them. On an AMD EPYC 9554 (Zen 4) the array is all of its 32 KiB L1, and
 /// yet 2^11 to 2^13 take the same time, within the noise; 2^10 is 2–7% slower.
@@ -710,21 +707,11 @@ const fn parse_block_bits(bits: &str) -> u32 {
 /// compiler sees it is within a block's arrays, which it then indexes with no bounds check.
 const BLOCK_MASK: usize = BLOCK as usize - 1;
 
-/// The slots of [`BlockTouched`]: a power of two above [`BLOCK`], for the up to `BLOCK` documents
-/// of a block and the one write past the last of them (see [`BlockRange::accumulate`]).
-const TOUCHED_SLOTS: usize = 2 * BLOCK as usize;
-
 /// The block-local running scores of the blocked scorer.
 type BlockScores = [f64; BLOCK as usize];
 
-/// The documents of a block with a score, in the order they were first given one.
-type BlockTouched = [u32; TOUCHED_SLOTS];
-
 /// Per cell of a block: its bound, or whether it is read.
 type PerCell<T> = [T; CELLS_PER_BLOCK];
-
-/// What the blocked scorer adds into: a block's scores, its touched documents and their number.
-type BlockState<'s> = (&'s mut BlockScores, &'s mut BlockTouched, &'s mut usize);
 
 /// One query feature's pass over one block of the blocked scorer. A block lies within one chunk
 /// of the posting lists, and its bounds are relative to that chunk, like the stored documents.
@@ -736,35 +723,27 @@ struct BlockRange {
 
 impl BlockRange {
     /// Adds `weight(pos)` to the block-local score of each document of `docs` (the block's chunk
-    /// of a list, up to the chunk's end) from `pos` on that falls in the block, appending the
-    /// documents it is the first to touch to `touched`. Returns the position of the first
-    /// document past the block.
+    /// of a list, up to the chunk's end) from `pos` on that falls in the block. Returns the
+    /// position of the first document past the block.
     #[inline]
     fn accumulate(
         self,
         docs: &[u16],
         mut pos: usize,
-        (scores, touched, n_touched): BlockState<'_>,
+        scores: &mut BlockScores,
         weight: impl Fn(usize) -> f64,
     ) -> usize {
-        let mut n = *n_touched;
         while let Some(&doc) = docs.get(pos) {
             let doc = u32::from(doc);
             if doc >= self.end {
                 break;
             }
-            // `doc` is in the block, so `local` is below `BLOCK`, and `n` at most `BLOCK`: the
-            // masks change neither, and spare the bounds checks.
+            // `doc` is in the block, so `local` is below `BLOCK`: the mask changes nothing, and
+            // spares the bounds check.
             let local = doc - self.start;
-            let score = &mut scores[local as usize & BLOCK_MASK];
-            // Branch-free: whether a document is fresh is close to a coin toss.
-            let fresh = *score == 0.0;
-            touched[n & (TOUCHED_SLOTS - 1)] = local;
-            n += usize::from(fresh);
-            *score += weight(pos);
+            scores[local as usize & BLOCK_MASK] += weight(pos);
             pos += 1;
         }
-        *n_touched = n;
         pos
     }
 }
@@ -789,19 +768,14 @@ impl LiveCells<'_> {
         docs: &[u16],
         mut pos: usize,
         block: BlockRange,
-        (scores, touched, n_touched): BlockState<'_>,
+        scores: &mut BlockScores,
         weight: impl Fn(usize) -> f64,
     ) {
         for &key in self.keys {
             let postings = usize::from(key & ((1 << CELL_BITS) - 1)) + 1;
             // A cell of the block is one of its `CELLS_PER_BLOCK`: the mask changes nothing.
             if self.live[usize::from((key >> CELL_BITS) - self.first) & (CELLS_PER_BLOCK - 1)] {
-                block.accumulate(
-                    &docs[..pos + postings],
-                    pos,
-                    (&mut *scores, &mut *touched, &mut *n_touched),
-                    &weight,
-                );
+                block.accumulate(&docs[..pos + postings], pos, &mut *scores, &weight);
             }
             pos += postings;
         }
@@ -839,7 +813,7 @@ impl QueryFeature<'_> {
         docs: &[u16],
         pos: usize,
         block: BlockRange,
-        state: BlockState<'_>,
+        scores: &mut BlockScores,
         by_cells: Option<(LiveCells<'_>, usize, bool)>,
     ) -> usize {
         let products = &self.products;
@@ -849,14 +823,14 @@ impl QueryFeature<'_> {
             Some((_, postings, true)) => pos + postings,
             Some((cells, postings, false)) => {
                 match (products.as_slice(), self.list.codes) {
-                    (&[product], _) => cells.accumulate(docs, pos, block, state, |_| product),
+                    (&[product], _) => cells.accumulate(docs, pos, block, scores, |_| product),
                     (_, CodeSlice::Narrow(codes)) => {
-                        cells.accumulate(docs, pos, block, state, |pos| {
+                        cells.accumulate(docs, pos, block, scores, |pos| {
                             products[usize::from(codes[pos])]
                         });
                     }
                     (_, CodeSlice::Wide(codes)) => {
-                        cells.accumulate(docs, pos, block, state, |pos| {
+                        cells.accumulate(docs, pos, block, scores, |pos| {
                             products[usize::from(codes[pos])]
                         });
                     }
@@ -864,12 +838,12 @@ impl QueryFeature<'_> {
                 pos + postings
             }
             None => match (products.as_slice(), self.list.codes) {
-                (&[product], _) => block.accumulate(docs, pos, state, |_| product),
+                (&[product], _) => block.accumulate(docs, pos, scores, |_| product),
                 (_, CodeSlice::Narrow(codes)) => {
-                    block.accumulate(docs, pos, state, |pos| products[usize::from(codes[pos])])
+                    block.accumulate(docs, pos, scores, |pos| products[usize::from(codes[pos])])
                 }
                 (_, CodeSlice::Wide(codes)) => {
-                    block.accumulate(docs, pos, state, |pos| products[usize::from(codes[pos])])
+                    block.accumulate(docs, pos, scores, |pos| products[usize::from(codes[pos])])
                 }
             },
         }
@@ -934,8 +908,6 @@ impl Cells {
 struct BlockScratch {
     /// Block-local running scores, all 0.0 between searches.
     scores: Box<BlockScores>,
-    /// The block's documents with a score, in the order they were first given one.
-    touched: Box<BlockTouched>,
     /// Per query feature: the position reached in its posting list, and the chunk it is in.
     cursors: Vec<(usize, usize)>,
     /// With the cell bounds — per query feature: the cell reached in its cells, and its cells
@@ -952,7 +924,6 @@ impl Default for BlockScratch {
     fn default() -> Self {
         Self {
             scores: boxed_array(0.0),
-            touched: boxed_array(0),
             cursors: Vec::new(),
             cell_cursors: Vec::new(),
             spans: Vec::new(),
@@ -1380,8 +1351,8 @@ impl TFIDFMatcher {
         if limit.top_k == 0 || q_norm == 0.0 {
             return Vec::new();
         }
-        // A zero or negative weight could bring a running score back to 0.0, which reads as a
-        // fresh touch; such corpora and queries are left to the scan.
+        // The cell bounds hold for positive weights alone; corpora and queries with a zero or
+        // negative weight are left to the scan.
         // A small corpus's score array fits in cache, where the plain scan is cheaper.
         if self.n_docs <= SCAN_MAX_DOCS
             || !self.positive_weights
@@ -1407,18 +1378,14 @@ impl TFIDFMatcher {
             scratch.prepare(&features);
             let BlockScratch {
                 scores,
-                touched,
                 cursors,
                 cell_cursors,
                 spans,
                 cell_bounds,
                 live,
             } = scratch;
-            let mut n_touched = 0usize;
-            // The selection's floor, and the same as a dot product per unit of document norm,
-            // slightly lowered: a score not above `norm * floor_dot` is certainly below the
-            // floor as a similarity.
-            let mut floor = f64::NEG_INFINITY;
+            // The selection's floor as a dot product per unit of document norm (see
+            // `offer_past_floor`).
             let mut floor_dot = f64::NEG_INFINITY;
 
             // Document ids are `u32` (checked at construction), so the block bounds are too.
@@ -1452,6 +1419,7 @@ impl TFIDFMatcher {
                     // A document below the floor is in no selection, whichever documents are
                     // read after it; so a cell whose bound is below the floor — by a margin:
                     // the bound is a sum made in another order than a similarity — is not read.
+                    let floor = top.floor();
                     if floor > f64::NEG_INFINITY {
                         (all_live, none_live) = mark_live(live, cell_bounds, floor);
                     }
@@ -1469,7 +1437,7 @@ impl TFIDFMatcher {
                     }
                     let chunk_end = list.chunk_range(chunk_index).end;
                     let docs = &list.docs[..chunk_end];
-                    let state = (&mut **scores, &mut **touched, &mut n_touched);
+                    let scores = &mut **scores;
                     // With cells that are not read, the feature's postings in the block are
                     // taken cell by cell.
                     let by_cells = cells.filter(|_| !all_live).map(|cells| {
@@ -1483,24 +1451,22 @@ impl TFIDFMatcher {
                             none_live,
                         )
                     });
-                    let pos = feature.accumulate(docs, pos, block, state, by_cells);
+                    let pos = feature.accumulate(docs, pos, block, scores, by_cells);
                     *cursor = (pos, chunk_index + usize::from(pos == chunk_end));
                     any |= pos < list.docs.len();
                 }
-                // Offer the block's documents to the selection — those that can be taken in,
-                // which nearly none can once it holds `top_k`.
-                for &local in &touched[..n_touched] {
-                    let doc = (block_start + local) as usize;
-                    let score = std::mem::replace(&mut scores[local as usize & BLOCK_MASK], 0.0);
-                    if score <= self.haystack_norm[doc] * floor_dot {
-                        continue;
-                    }
-                    if top.offer(self.similarity(score, q_norm, doc), doc) {
-                        floor = top.floor();
-                        floor_dot = floor * q_norm * (1.0 - 1e-9);
-                    }
+                // Offer the block's documents to the selection. With no cell read, no score
+                // was added; else the scores of the cells that are not read are 0.
+                if !none_live {
+                    let len = (block_end - block_start) as usize;
+                    self.offer_past_floor(
+                        &mut scores[..len],
+                        block_start as usize,
+                        (q_norm, &mut floor_dot),
+                        &mut top,
+                        |cell| all_live || live[cell & (CELLS_PER_BLOCK - 1)],
+                    );
                 }
-                n_touched = 0;
                 if !any {
                     break;
                 }
@@ -1555,8 +1521,62 @@ impl TFIDFMatcher {
         if denom == 0.0 { 0.0 } else { score / denom }
     }
 
-    /// The reference scorer: term-at-a-time over a corpus-wide score array, then a streaming
-    /// top-k over the documents it touched.
+    /// Offers to `top` the documents of `scores` — of documents `first` on, a cell of them after
+    /// another — that can be taken in, and clears `scores`. A score of 0.0 is a document that
+    /// has none of the query's features, and is passed over. So is one not above `norm *
+    /// floor_dot`: `floor_dot` is the selection's floor as a dot product per unit of document
+    /// norm, slightly lowered, so that such a document is certainly below the floor as a
+    /// similarity; it is kept up to date here, and is negative infinity while the selection is
+    /// not full. The cells `is_read` is false for were not read, and are 0.0 already.
+    ///
+    /// Once the selection is full, nearly no document is taken in — some 300 of a million for
+    /// a query — so a cell is first tested as a whole, without a branch per document, which the
+    /// compiler vectorizes; only a cell with a document past the floor is gone over again.
+    #[inline]
+    fn offer_past_floor(
+        &self,
+        scores: &mut [f64],
+        first: usize,
+        (q_norm, floor_dot): (f64, &mut f64),
+        top: &mut Top,
+        is_read: impl Fn(usize) -> bool,
+    ) {
+        const CELL: usize = 1 << CELL_BITS;
+        let norms = &self.haystack_norm[first..first + scores.len()];
+        let cells = scores.chunks_mut(CELL).zip(norms.chunks(CELL));
+        for (cell, (cell_scores, cell_norms)) in cells.enumerate() {
+            if !is_read(cell) {
+                continue;
+            }
+            let floor = *floor_dot;
+            // Bitwise, not lazy: a branch would keep the loop from being vectorized.
+            #[allow(clippy::needless_bitwise_bool)]
+            let any_past = cell_scores
+                .iter()
+                .zip(cell_norms)
+                .fold(false, |any, (&score, &norm)| {
+                    any | ((score != 0.0) & (score > norm * floor))
+                });
+            if !any_past {
+                cell_scores.fill(0.0);
+                continue;
+            }
+            for (offset, (score, &norm)) in cell_scores.iter_mut().zip(cell_norms).enumerate() {
+                let score = std::mem::replace(score, 0.0);
+                if score != 0.0 && score > norm * *floor_dot {
+                    let doc = first + cell * CELL + offset;
+                    if top.offer(self.similarity(score, q_norm, doc), doc) {
+                        // Lowered whichever its sign (a corpus of negative weights is scanned).
+                        let dot = top.floor() * q_norm;
+                        *floor_dot = dot - dot.abs() * 1e-9;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The reference scorer: term-at-a-time over a corpus-wide score array, then the documents
+    /// offered to the selection (see [`Self::offer_past_floor`]).
     fn top_k_matches_scan<'a>(
         &'a self,
         needle_v: CsVecView<f64>,
@@ -1567,7 +1587,7 @@ impl TFIDFMatcher {
             return Vec::new();
         }
         SCRATCH.with(|cell| {
-            let ScoreScratch { scores, touched } = &mut *cell.borrow_mut();
+            let ScoreScratch { scores } = &mut *cell.borrow_mut();
             if scores.len() < self.n_docs {
                 scores.resize(self.n_docs.next_power_of_two(), 0.0);
             }
@@ -1576,18 +1596,14 @@ impl TFIDFMatcher {
             let mask = scores.len() - 1;
             let scores = &mut scores[..=mask];
             // Accumulate dot products: for each query feature, add q_weight * d_weight to every
-            // document carrying that feature, recording first-touch so the reset stays sparse.
+            // document carrying that feature.
             for (feature, &q_weight) in needle_v.iter() {
                 let Some(list) = self.postings.get(feature) else {
                     continue;
                 };
                 let products = list.products(q_weight);
                 let mut add = |doc: u32, product: f64| {
-                    let score = &mut scores[doc as usize & mask];
-                    if *score == 0.0 {
-                        touched.push(doc);
-                    }
-                    *score += product;
+                    scores[doc as usize & mask] += product;
                 };
                 for (index, chunk) in list.chunks.iter().enumerate() {
                     let base = chunk.id << CHUNK_BITS;
@@ -1616,14 +1632,14 @@ impl TFIDFMatcher {
             }
 
             let mut top = Top::new(limit);
-            for &doc in touched.iter() {
-                let d = doc as usize;
-                let denom = q_norm * self.haystack_norm[d];
-                let score = std::mem::replace(&mut scores[d & mask], 0.0); // `touched` is cleared below
-                let sim = if denom == 0.0 { 0.0 } else { score / denom };
-                top.offer(sim, d);
-            }
-            touched.clear();
+            let mut floor_dot = f64::NEG_INFINITY;
+            self.offer_past_floor(
+                &mut scores[..self.n_docs],
+                0,
+                (q_norm, &mut floor_dot),
+                &mut top,
+                |_| true,
+            );
             self.matches_of(top)
         })
     }

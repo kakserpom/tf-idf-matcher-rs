@@ -10,8 +10,8 @@ order, with the same scores to the last bit.
 
 Up to 32,768 documents, the matcher keeps a score per document of the corpus — at most 256 KiB,
 which fits in the CPU cache. The query's features are taken one at a time, each list added into
-the array, and the documents touched are noted so that only they are read back and reset. Then
-each touched document's similarity is computed and offered to the selection of the best `top_k`.
+the array. Then the array is gone over, and the documents that can get into the selection of the
+best `top_k` are offered to it (see [The floor](#the-floor)).
 
 ## Large corpora: blocks
 
@@ -22,8 +22,8 @@ the time goes into waiting for memory. So for a large corpus the matcher goes ov
 - For each block, every feature of the query adds its postings in that block into a block-local
   array of 32 KiB, which stays in the L1 cache or close to it. Each feature keeps its place in its
   list, so the lists are still read once, front to back.
-- At the end of the block, its touched documents are offered to the selection, and the array is
-  cleared for the next block.
+- At the end of the block, its documents that can get into the selection are offered to it, and
+  the array is cleared for the next block.
 
 The size is a trade-off rather than the cache's: on an Apple M5 Pro, whose L1 would hold a block
 of 16,384 documents, that one is 10–12% slower and one of 32,768 27%; one of 2,048 is 4–6%
@@ -42,7 +42,15 @@ Because whole blocks are finished one after another, the selection knows its cur
 while the later blocks are still to come. The worst of them is the **floor**: a document that
 scores below it cannot get in. Once the selection is full, almost no document can; the matcher
 checks this with a single multiplication (`score ≤ norm × floor × |q|`) and does not compute the
-similarity at all.
+similarity at all. The scan does the same, as it goes over its array.
+
+Nearly no document passes: of the half a million documents a query of a million names gives a
+score, some 300 are offered. So the array is not gone over a document at a time, but a cell of 32
+documents (see below) at a time: whether any of them passes is tested without a branch per
+document, which the compiler turns into vector instructions, and only a cell where one does is
+gone over again. This costs less than noting which documents a query gives a score to, as the
+matcher did up to 0.4.2: that took a write for every posting, and reading the scores back in the
+order they were noted.
 
 ## Skipping cells
 
