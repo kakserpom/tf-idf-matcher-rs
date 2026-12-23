@@ -178,7 +178,8 @@ Rust's search memory does not grow with the corpus or the batch (see
 ## Matches
 
 For `hit` queries the right answer is known — the name the query was made from. How often each
-puts it first, in the top 10 and in the top 30:
+puts it first, in the top 10 and in the top 30 (in <span class="lo">red</span>, a figure 2
+points or more below the best of its corpus; in <span class="hi">green</span>, the best):
 
 | Corpus | | First | Top 10 | Top 30 |
 |---|---|---:|---:|---:|
@@ -186,9 +187,9 @@ puts it first, in the top 10 and in the top 30:
 | | Rust | 99.5% | 100% | 100% |
 | 99,756 | Python | 99.5% | 100% | 100% |
 | | Rust | 98.5% | 100% | 100% |
-| 985,694 | Python | 99.5% | 100% | 100% |
-| | Rust | 97.0% | 99.5% | 100% |
-| | Rust, across words | 99.5% | 100% | 100% |
+| 985,694 | Python | <span class="hi">99.5%</span> | 100% | 100% |
+| | Rust | <span class="lo">97.0%</span> | 99.5% | 100% |
+| | Rust, across words | <span class="hi">99.5%</span> | 100% | 100% |
 
 *Rust* is the default: n-grams within words, and the query weighted by the corpus idf. *Rust,
 across words* is built with [`Splitting::AcrossWords`](how-it-works.md#n-grams-across-words); at
@@ -224,15 +225,15 @@ writes `SURNAME, Given` and the queries come as `Given SURNAME`:
 
 | Corpus | | First | Top 10 | Top 30 |
 |---|---|---:|---:|---:|
-| 19,989 | Python | 94.0% | 98.5% | 100% |
-| | Rust | 99.5% | 100% | 100% |
+| 19,989 | Python | <span class="lo">94.0%</span> | 98.5% | 100% |
+| | Rust | <span class="hi">99.5%</span> | 100% | 100% |
 | | Rust, across words | 99.0% | 100% | 100% |
-| 99,756 | Python | 86.0% | 98.5% | 99.5% |
-| | Rust | 98.5% | 100% | 100% |
-| | Rust, across words | 98.5% | 100% | 100% |
-| 985,694 | Python | 80.0% | 90.5% | 96.0% |
-| | Rust | 97.0% | 99.5% | 100% |
-| | Rust, across words | 92.0% | 99.0% | 100% |
+| 99,756 | Python | <span class="lo">86.0%</span> | 98.5% | 99.5% |
+| | Rust | <span class="hi">98.5%</span> | 100% | 100% |
+| | Rust, across words | <span class="hi">98.5%</span> | 100% | 100% |
+| 985,694 | Python | <span class="lo">80.0%</span> | <span class="lo">90.5%</span> | <span class="lo">96.0%</span> |
+| | Rust | <span class="hi">97.0%</span> | <span class="hi">99.5%</span> | <span class="hi">100%</span> |
+| | Rust, across words | <span class="lo">92.0%</span> | 99.0% | <span class="hi">100%</span> |
 
 Rust within words gives the same results as with the words in order: the n-grams are the same.
 Across words it loses some of the first places, and still has every right name in the top 30.

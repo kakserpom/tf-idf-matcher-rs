@@ -1,0 +1,7 @@
+/* Table cells notably below (lo) or at the best (hi) of their group, in any theme. */
+.lo, .hi {
+    padding: 0 0.3em;
+    border-radius: 0.2em;
+}
+.lo { background: rgba(229, 57, 53, 0.25); }
+.hi { background: rgba(67, 160, 71, 0.25); }

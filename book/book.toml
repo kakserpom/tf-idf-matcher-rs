@@ -5,6 +5,7 @@ language = "en"
 src = "src"
 
 [output.html]
+additional-css = ["theme-extra.css"]
 git-repository-url = "https://github.com/kakserpom/tf-idf-matcher-rs"
 edit-url-template = "https://github.com/kakserpom/tf-idf-matcher-rs/edit/master/book/{path}"
 
