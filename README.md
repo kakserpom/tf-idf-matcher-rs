@@ -167,15 +167,15 @@ On an Apple M5 Pro (one thread, Rust 1.100, 0.4.0), the time of **one query**:
 | 99,756 names | 111 µs | 119 µs | 101 µs | 108 µs |
 | 985,694 names | 1.05 ms | 1.12 ms | 0.97 ms | 1.03 ms |
 
-Building the matcher, the heap it holds (the corpus strings included, and without them) and the
-most heap the build takes at once, beyond the input — with `new`, and with
-`builder(3).keep_haystack(false)`, which never holds the strings:
+Building the matcher, and the heap it holds — with `new`, the corpus strings included, and with
+`builder(3).keep_haystack(false)`, which never holds them. In brackets, the most heap the build
+takes at once, beyond the input:
 
-| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings | Peak of the build | Peak, without the strings |
-|---|---:|---:|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB | 1.7 MB | 5.6 MB | 4.8 MB |
-| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB | 7.4 MB | 26 MB | 23 MB |
-| 985,694 names (23 MB) | 0.25 s | 0.75 s | 110 MB | 72 MB | 254 MB | 215 MB |
+| Corpus | Build, 18 threads | Build, 1 thread | Matcher | Without the strings |
+|---|---:|---:|---:|---:|
+| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.5 MB (peak 5.6 MB) | 1.7 MB (peak 4.8 MB) |
+| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.4 MB (peak 26 MB) | 7.4 MB (peak 23 MB) |
+| 985,694 names (23 MB) | 0.25 s | 0.75 s | 110 MB (peak 254 MB) | 72 MB (peak 215 MB) |
 
 ```sh
 cargo bench --bench names -- --save-baseline before   # then, after a change:
