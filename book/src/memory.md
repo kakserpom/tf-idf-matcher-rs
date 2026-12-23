@@ -44,7 +44,7 @@ assert_eq!(result.matches[0].haystack_idx, 0); // the line of the match
 The strings are read a chunk of 65,536 at a time; each chunk is indexed and dropped, so the
 corpus is never in memory as a whole. Searches work exactly as with the strings; only `haystack`
 is empty. A process that builds the matcher of the million names from their file this way, and
-answers the 400 queries of the benchmark, peaks at 270 MB, against 372 MB when it reads the
+answers the 400 queries of the benchmark, peaks at 243 MB, against 348 MB when it reads the
 file into a `Vec<String>` and builds with `new`.
 
 ## Dropping the strings

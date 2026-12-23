@@ -32,9 +32,9 @@ For the same measurements of the Python `tfidf_matcher`, see
 
 | Corpus | Build, 18 threads | Build, 1 thread | Matcher | w/o strings |
 |---|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 10 ms | 17 ms | 2.6 MB (peak 5.1 MB) | 1.8 MB (peak 4.4 MB) |
-| 99,756 names (2.3 MB) | 31 ms | 78 ms | 11.8 MB (peak 25 MB) | 7.8 MB (peak 21 MB) |
-| 985,694 names (23 MB) | 0.11 s | 0.74 s | 114 MB (peak 236 MB) | 75 MB (peak 197 MB) |
+| 19,989 names (0.5 MB of text) | 7 ms | 14 ms | 2.6 MB (peak 5.3 MB) | 1.8 MB (peak 4.5 MB) |
+| 99,756 names (2.3 MB) | 18 ms | 65 ms | 11.8 MB (peak 25 MB) | 7.8 MB (peak 21 MB) |
+| 985,694 names (23 MB) | 0.10 s | 0.67 s | 114 MB (peak 236 MB) | 75 MB (peak 197 MB) |
 
 - *Matcher*: the heap the matcher built with `TFIDFMatcher::new` holds, the corpus strings
   included; in brackets, the most heap its build holds at once, beyond its input.
@@ -55,9 +55,9 @@ the time of a query. For the million names, with trigrams, on one thread:
 
 | Splitting | Query, `hit` | Query, `miss` | Build, 18 threads | Index, saved w/o strings |
 |---|---:|---:|---:|---:|
-| `WithinWords` (the default) | 0.55 ms | 0.51 ms | 0.10 s | 71 MB |
-| `AcrossWords` | 0.56 ms | 0.51 ms | 0.11 s | 76 MB |
-| `WholeString` | 0.45 ms | 0.40 ms | 0.10 s | 70 MB |
+| `WithinWords` (the default) | 0.55 ms | 0.51 ms | 0.08 s | 71 MB |
+| `AcrossWords` | 0.56 ms | 0.51 ms | 0.08 s | 76 MB |
+| `WholeString` | 0.45 ms | 0.40 ms | 0.07 s | 70 MB |
 
 Across words, a name has one trigram more for each pair of words next to each other, so the index
 is larger and a query reads a little more.

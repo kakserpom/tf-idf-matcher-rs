@@ -213,6 +213,9 @@ pub(crate) struct Fitting<'t, T: Tokenizer> {
     rows: Vec<CountRow>,
 }
 
+/// The documents [`Fitting::add`] learns from first, before any vocabulary.
+const FIRST_STEP: usize = 1 << 10;
+
 /// A token not in the vocabulary yet, in the ids of [`Fitting::add`].
 const UNSEEN: u32 = u32::MAX;
 
@@ -227,41 +230,76 @@ impl<'t, T: Tokenizer> Fitting<'t, T> {
 
     /// Learns from `docs`, the documents next in order. In parallel, each document is prepared
     /// into a buffer of its worker's and its tokens looked up in the vocabulary as it was before
-    /// the chunk; then, in the order of the documents, the tokens not found are entered in it,
-    /// from the prepared text of just the documents that have them; then, in parallel, each
-    /// document's ids are sorted into its row. Nothing is kept of a document but its row.
+    /// the chunk, and — its tokens all found — sorted into its row there and then; then, in the
+    /// order of the documents, the tokens not found are entered in the vocabulary, from the
+    /// prepared text of just the documents that have them; then, in parallel, those documents'
+    /// ids are sorted into their rows. Nothing is kept of a document but its row.
+    ///
+    /// A row is allocated once, at its length, by the worker that fills it: the ids are
+    /// gathered in a buffer of the worker's. (Growing a vector per document, and passing it on
+    /// to another thread to be cut to its length, is several times slower with an allocator
+    /// that locks a thread's memory against the others, as glibc's does.)
     ///
     /// # Panics
     /// Panics if the vocabulary would exceed `u32::MAX - 1` tokens.
-    pub(crate) fn add<D: AsRef<str> + Sync>(&mut self, docs: &[D]) {
+    pub(crate) fn add<D: AsRef<str> + Sync>(&mut self, mut docs: &[D]) {
+        // The first documents meet an empty vocabulary, and all of their tokens are entered
+        // in it one document after another. So they are taken a few at first and then twice
+        // as many each time: most of the vocabulary is learned from the few, and the many
+        // find their tokens in it.
+        let mut step = if self.rows.is_empty() {
+            FIRST_STEP
+        } else {
+            docs.len()
+        };
+        while !docs.is_empty() {
+            let (now, rest) = docs.split_at(step.min(docs.len()));
+            self.add_at_once(now);
+            docs = rest;
+            step *= 2;
+        }
+    }
+
+    /// [`Self::add`] of `docs` as one step.
+    fn add_at_once<D: AsRef<str> + Sync>(&mut self, docs: &[D]) {
         use rayon::prelude::*;
         let tokenizer = self.tokenizer;
         let vocabulary = &self.vocabulary;
-        let mut seen: Vec<(Vec<u32>, Option<Box<str>>)> = docs
+        // Per document: its ids — sorted, unless some are unseen — and then its prepared text.
+        let mut seen: Vec<(CountRow, Option<Box<str>>)> = docs
             .par_iter()
-            .map_init(String::new, |prepared, doc| {
-                tokenizer.prepare(doc.as_ref(), prepared);
-                let mut ids = Vec::new();
-                let mut unseen = false;
-                tokenizer.for_each_token(prepared, |token| {
-                    ids.push(vocabulary.get(token).map_or_else(
-                        || {
-                            unseen = true;
-                            UNSEEN
-                        },
-                        |&id| u32::try_from(id).expect("vocabulary exceeds u32"),
-                    ));
-                });
-                (ids, unseen.then(|| Box::from(prepared.as_str())))
-            })
+            .map_init(
+                || (String::new(), Vec::new()),
+                |(prepared, ids), doc| {
+                    tokenizer.prepare(doc.as_ref(), prepared);
+                    ids.clear();
+                    let mut unseen = false;
+                    tokenizer.for_each_token(prepared, |token| {
+                        ids.push(vocabulary.get(token).map_or_else(
+                            || {
+                                unseen = true;
+                                UNSEEN
+                            },
+                            |&id| u32::try_from(id).expect("vocabulary exceeds u32"),
+                        ));
+                    });
+                    if !unseen {
+                        ids.sort_unstable();
+                    }
+                    (
+                        Box::from(ids.as_slice()),
+                        unseen.then(|| Box::from(prepared.as_str())),
+                    )
+                },
+            )
             .collect();
         for (ids, prepared) in &mut seen {
-            let Some(prepared) = prepared.take() else {
+            let Some(prepared) = prepared else {
                 continue;
             };
             let mut ids = ids.iter_mut();
             let vocabulary = &mut self.vocabulary;
-            tokenizer.for_each_token(&prepared, |token| {
+            tokenizer.for_each_token(prepared, |token| {
                 let id = ids.next().expect("a document's tokens are the same twice");
                 if *id == UNSEEN {
                     // Entered by an earlier document of the chunk, or new.
@@ -279,9 +317,11 @@ impl<'t, T: Tokenizer> Fitting<'t, T> {
         }
         let mut rows: Vec<CountRow> = Vec::new();
         seen.into_par_iter()
-            .map(|(mut ids, _)| {
-                ids.sort_unstable();
-                ids.into_boxed_slice()
+            .map(|(mut ids, prepared)| {
+                if prepared.is_some() {
+                    ids.sort_unstable();
+                }
+                ids
             })
             .collect_into_vec(&mut rows);
         self.rows.append(&mut rows);

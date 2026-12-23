@@ -169,6 +169,7 @@ impl Builder {
     where
         T: AsRef<str> + Into<String> + Sync,
     {
+        use rayon::prelude::*;
         let splitter = self.splitter();
         let mut fitting = vectorizer::Fitting::new(&splitter);
         let mut kept: Vec<Box<str>> = Vec::new();
@@ -180,7 +181,9 @@ impl Builder {
             }
             fitting.add(&chunk);
             if self.keep_haystack {
-                kept.extend(chunk.into_iter().map(|s| s.into().into_boxed_str()));
+                // Copied on all cores: a million small allocations take one core as long as
+                // the rest of a build takes all of them.
+                kept.par_extend(chunk.par_iter().map(|s| Box::<str>::from(s.as_ref())));
             }
         }
         Ok(TFIDFMatcher::from_fitting(Arc::from(kept), fitting, &self))
