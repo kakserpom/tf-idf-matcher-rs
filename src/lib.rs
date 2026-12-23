@@ -325,6 +325,7 @@ struct ScoreScratch {
 /// directory per feature of where each 65,536-document chunk begins. That is 3 bytes a posting
 /// instead of 16 for `(u32, f64)`, which is most of the bytes a query reads.
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Postings {
     /// `docs[offsets[f]..offsets[f + 1]]` (and the same range of `codes`) is feature `f`'s list,
@@ -350,6 +351,7 @@ struct Postings {
 /// The postings' weight indices: a byte each, unless some feature has more than 256 distinct
 /// weights (a document repeating one n-gram hundreds of times), which takes two bytes each.
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum Codes {
     Narrow(#[cfg_attr(feature = "serde", serde(with = "persist::packed"))] Vec<u8>),
@@ -377,6 +379,7 @@ const CHUNK_BITS: u32 = 16;
 
 /// A run of a feature's postings whose documents share their high bits.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Chunk {
     /// The documents' high bits: `document >> CHUNK_BITS`.
     id: u32,
@@ -439,12 +442,288 @@ impl<'a> PostingList<'a> {
     }
 }
 
+/// The features of one chunk of documents — those of the same high bits — and how many of its
+/// documents each is in: the first step of [`Postings::from_rows`].
+struct ChunkCounts {
+    /// The features with a document in the chunk, ascending.
+    features: Vec<u32>,
+    /// The number of the chunk's documents with each of `features`.
+    counts: Vec<usize>,
+}
+
+impl ChunkCounts {
+    /// Of `rows`, the documents of one chunk; `scratch` is a zero per feature on entry and on
+    /// return.
+    fn of(rows: &[vectorizer::CountRow], scratch: &mut [usize]) -> Self {
+        for row in rows {
+            for (id, _) in vectorizer::counts(row) {
+                scratch[id as usize] += 1;
+            }
+        }
+        let (mut features, mut counts) = (Vec::new(), Vec::new());
+        for (feature, count) in scratch.iter_mut().enumerate() {
+            if *count > 0 {
+                // Feature ids are `u32` (the rows hold them so).
+                #[allow(clippy::cast_possible_truncation)]
+                features.push(feature as u32);
+                counts.push(std::mem::take(count));
+            }
+        }
+        Self { features, counts }
+    }
+}
+
+/// Where one chunk's postings of one feature go: their place in the feature's list, and the
+/// parts of [`Postings::docs`] and of the codes that are theirs.
+type ChunkSlot<'p> = (usize, &'p mut [u16], &'p mut [u16]);
+
+/// A posting's count too great for the `u16` it is first written as, by its feature and its
+/// place in the feature's list.
+type LargeCount = ((u32, usize), u32);
+
+/// What [`Postings::from_rows`] makes of a range of features, besides their codes.
+#[derive(Default)]
+struct FeatureWeights {
+    /// The features' weights one after another, and where each feature's end.
+    values: Vec<f64>,
+    value_ends: Vec<usize>,
+    max_code: u16,
+}
+
+impl FeatureWeights {
+    /// The weight tables of the features `features`, whose `codes` — one feature's after
+    /// another's, `offsets` being [`Postings::offsets`] — hold each posting's count on entry
+    /// (or `u16::MAX` for one in `large`), and its weight's code on return.
+    fn encode(
+        features: std::ops::Range<usize>,
+        mut codes: &mut [u16],
+        offsets: &[usize],
+        large: &[LargeCount],
+        weight: &(impl Fn(u32, u32) -> f64 + Sync),
+    ) -> Self {
+        let mut weights = Self::default();
+        for feature in features {
+            // Feature ids are `u32` (the rows hold them so).
+            #[allow(clippy::cast_possible_truncation)]
+            let id = feature as u32;
+            let (feature_codes, rest) = codes.split_at_mut(offsets[feature + 1] - offsets[feature]);
+            codes = rest;
+            let table_start = weights.values.len();
+            for (at, code) in feature_codes.iter_mut().enumerate() {
+                let count = match *code {
+                    u16::MAX => large
+                        .binary_search_by_key(&(id, at), |&(key, _)| key)
+                        .map_or(u32::from(u16::MAX), |found| large[found].1),
+                    count => u32::from(count),
+                };
+                let w = weight(id, count);
+                // Distinct by bit pattern, so every weight is reproduced exactly.
+                let found = weights.values[table_start..]
+                    .iter()
+                    .position(|v| v.to_bits() == w.to_bits())
+                    .unwrap_or_else(|| {
+                        weights.values.push(w);
+                        weights.values.len() - 1 - table_start
+                    });
+                *code = u16::try_from(found).expect("an n-gram with over 65,536 distinct weights");
+                weights.max_code = weights.max_code.max(*code);
+            }
+            weights.value_ends.push(weights.values.len());
+        }
+        weights
+    }
+}
+
+/// Features per task of the last step of [`Postings::from_rows`].
+const FEATURES_PER_TASK: usize = 64;
+
 impl Postings {
     /// The postings of documents given as rows of `(feature, count)`, ascending by feature, with
     /// `doc_freqs[feature]` documents per feature and a posting's weight `weight(feature, count)`.
     /// The rows are transposed: a feature's documents come out ascending, and its weight table in
     /// the order its weights first appear.
+    ///
+    /// On all cores, with no array besides the postings' own. Each chunk of documents counts
+    /// its postings per feature ([`ChunkCounts`]); that tells where in the arrays each chunk's
+    /// postings of each feature go, and the arrays are cut into those places; each chunk then
+    /// writes its documents into its own places, with their counts for codes; and at last the
+    /// counts of each feature are turned into the codes of its weights, a range of features per
+    /// task.
     fn from_rows(
+        rows: Vec<vectorizer::CountRow>,
+        doc_freqs: &[usize],
+        weight: impl Fn(u32, u32) -> f64 + Sync,
+    ) -> Self {
+        use rayon::prelude::*;
+        let n_features = doc_freqs.len();
+        u32::try_from(rows.len()).expect("corpus exceeds u32");
+        let parts: Vec<ChunkCounts> = rows
+            .par_chunks(1 << CHUNK_BITS)
+            .map_init(
+                || vec![0usize; n_features],
+                |scratch, rows| ChunkCounts::of(rows, scratch),
+            )
+            .collect();
+        let total = parts.iter().flat_map(|part| &part.counts).sum();
+        let mut docs = vec![0u16; total];
+        let mut codes = vec![0u16; total];
+        let (offsets, chunk_offsets, chunks, slots) =
+            Self::places(&parts, doc_freqs, &mut docs, &mut codes);
+
+        let mut large: Vec<LargeCount> = rows
+            .par_chunks(1 << CHUNK_BITS)
+            .zip(&parts)
+            .zip(slots)
+            .map_init(
+                || vec![0u32; n_features],
+                |slot_of, ((rows, part), slots)| Self::fill(rows, part, slots, slot_of),
+            )
+            .flatten()
+            .collect();
+        large.sort_unstable();
+        // A million small allocations, freed on all cores.
+        rows.into_par_iter().for_each(drop);
+
+        // The codes cut into the parts of the tasks' features.
+        let mut tasks = Vec::with_capacity(n_features.div_ceil(FEATURES_PER_TASK));
+        let mut codes_left = codes.as_mut_slice();
+        for first in (0..n_features).step_by(FEATURES_PER_TASK) {
+            let end = (first + FEATURES_PER_TASK).min(n_features);
+            let (task_codes, rest) = codes_left.split_at_mut(offsets[end] - offsets[first]);
+            codes_left = rest;
+            tasks.push((first..end, task_codes));
+        }
+        let weights: Vec<FeatureWeights> = tasks
+            .into_par_iter()
+            .map(|(features, codes)| {
+                FeatureWeights::encode(features, codes, &offsets, &large, &weight)
+            })
+            .collect();
+        let mut max_code = 0u16;
+        let mut value_offsets = Vec::with_capacity(n_features + 1);
+        value_offsets.push(0usize);
+        let mut values = Vec::with_capacity(weights.iter().map(|part| part.values.len()).sum());
+        for part in weights {
+            max_code = max_code.max(part.max_code);
+            let base = values.len();
+            value_offsets.extend(part.value_ends.iter().map(|end| base + end));
+            values.extend(part.values);
+        }
+        let codes = if u8::try_from(max_code).is_ok() {
+            // Narrowed in place: `into_iter` + `collect` reuses the allocation, and the result is
+            // shrunk to its byte length.
+            let mut narrow: Vec<u8> = codes
+                .into_iter()
+                .map(|code| u8::try_from(code).unwrap_or(u8::MAX))
+                .collect();
+            narrow.shrink_to_fit();
+            Codes::Narrow(narrow)
+        } else {
+            Codes::Wide(codes)
+        };
+        Self {
+            offsets,
+            docs,
+            chunk_offsets,
+            chunks,
+            codes,
+            value_offsets,
+            values,
+        }
+    }
+
+    /// Where the postings counted in `parts` go: the features' offsets and their directories of
+    /// chunks, and `docs` and `codes` cut into each chunk's places — one per feature of the
+    /// chunk, in the order of [`ChunkCounts::features`].
+    #[allow(clippy::type_complexity)]
+    fn places<'p>(
+        parts: &[ChunkCounts],
+        doc_freqs: &[usize],
+        mut docs: &'p mut [u16],
+        mut codes: &'p mut [u16],
+    ) -> (Vec<usize>, Vec<usize>, Vec<Chunk>, Vec<Vec<ChunkSlot<'p>>>) {
+        let n_features = doc_freqs.len();
+        let mut offsets = Vec::with_capacity(n_features + 1);
+        offsets.push(0usize);
+        let mut chunk_offsets = Vec::with_capacity(n_features + 1);
+        chunk_offsets.push(0usize);
+        let mut chunks = Vec::with_capacity(parts.iter().map(|part| part.features.len()).sum());
+        let mut slots: Vec<Vec<ChunkSlot<'p>>> = parts
+            .iter()
+            .map(|part| Vec::with_capacity(part.features.len()))
+            .collect();
+        // The feature each chunk is at in its own.
+        let mut cursors = vec![0usize; parts.len()];
+        let mut total = 0usize;
+        for (feature, &df) in doc_freqs.iter().enumerate() {
+            let mut written = 0usize;
+            let of_chunks = parts.iter().zip(&mut cursors).zip(&mut slots).enumerate();
+            for (chunk, ((part, cursor), slots)) in of_chunks {
+                if part.features.get(*cursor).map(|&id| id as usize) != Some(feature) {
+                    continue;
+                }
+                let postings = part.counts[*cursor];
+                *cursor += 1;
+                chunks.push(Chunk {
+                    id: u32::try_from(chunk).expect("corpus exceeds u32"),
+                    start: u32::try_from(written).expect("corpus exceeds u32"),
+                });
+                let (chunk_docs, rest) = docs.split_at_mut(postings);
+                docs = rest;
+                let (chunk_codes, rest) = codes.split_at_mut(postings);
+                codes = rest;
+                slots.push((written, chunk_docs, chunk_codes));
+                written += postings;
+            }
+            debug_assert_eq!(written, df);
+            total += written;
+            offsets.push(total);
+            chunk_offsets.push(chunks.len());
+        }
+        (offsets, chunk_offsets, chunks, slots)
+    }
+
+    /// Writes the documents of one chunk (`rows`, in order) into its places `slots`, each with
+    /// its count for a code, and returns the counts that do not fit one. `slot_of` is scratch,
+    /// an entry per feature.
+    fn fill(
+        rows: &[vectorizer::CountRow],
+        part: &ChunkCounts,
+        mut slots: Vec<ChunkSlot<'_>>,
+        slot_of: &mut [u32],
+    ) -> Vec<LargeCount> {
+        for (slot, &feature) in part.features.iter().enumerate() {
+            // A chunk's features are no more than the features, which are `u32`.
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                slot_of[feature as usize] = slot as u32;
+            }
+        }
+        let mut filled = vec![0usize; slots.len()];
+        let mut large = Vec::new();
+        for (low, row) in rows.iter().enumerate() {
+            for (id, count) in vectorizer::counts(row) {
+                let slot = slot_of[id as usize] as usize;
+                let (start, docs, codes) = &mut slots[slot];
+                let at = filled[slot];
+                filled[slot] += 1;
+                // Truncation intended: a chunk is at most 2^16 documents.
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    docs[at] = low as u16;
+                }
+                codes[at] = u16::try_from(count).unwrap_or(u16::MAX);
+                if count >= u32::from(u16::MAX) {
+                    large.push(((id, *start + at), count));
+                }
+            }
+        }
+        large
+    }
+
+    /// [`Self::from_rows`] on one core, a posting at a time: the reference it is tested against.
+    #[cfg(test)]
+    fn from_rows_serial(
         rows: &[vectorizer::CountRow],
         doc_freqs: &[usize],
         weight: impl Fn(u32, u32) -> f64,
@@ -1294,9 +1573,7 @@ impl TFIDFMatcher {
             .iter()
             .zip(&doc_freqs)
             .all(|(&idf, &df)| df == 0 || idf > 0.0);
-        let postings = Postings::from_rows(&rows, &doc_freqs, weight);
-        // A million small allocations, freed on all cores.
-        rows.into_par_iter().for_each(drop);
+        let postings = Postings::from_rows(rows, &doc_freqs, weight);
         let cells = Cells::of(&postings, &haystack_norm, n_docs, positive_weights);
         Self {
             haystack,

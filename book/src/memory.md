@@ -13,8 +13,8 @@ length plus 16 bytes each:
 | 99,756 names | 2.3 MB | 11.8 MB | 7.8 MB |
 | 985,694 names | 23 MB | 114 MB | 75 MB |
 
-While it is being built, a matcher needs more: at most about 2.2 times its final size on top of
-the input (254 MB for the million names; 215 MB without the strings). See [Performance](performance.md) for how these were
+While it is being built, a matcher needs more: at most about 2.1 times its final size on top of
+the input (236 MB for the million names; 197 MB without the strings). See [Performance](performance.md) for how these were
 measured.
 
 ## Building without the strings
@@ -44,7 +44,7 @@ assert_eq!(result.matches[0].haystack_idx, 0); // the line of the match
 The strings are read a chunk of 65,536 at a time; each chunk is indexed and dropped, so the
 corpus is never in memory as a whole. Searches work exactly as with the strings; only `haystack`
 is empty. A process that builds the matcher of the million names from their file this way, and
-answers the 400 queries of the benchmark, peaks at 266 MB, against 369 MB when it reads the
+answers the 400 queries of the benchmark, peaks at 270 MB, against 372 MB when it reads the
 file into a `Vec<String>` and builds with `new`.
 
 ## Dropping the strings

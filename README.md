@@ -178,9 +178,9 @@ takes at once, beyond the input:
 
 | Corpus | Build, 18 threads | Build, 1 thread | Matcher | w/o strings |
 |---|---:|---:|---:|---:|
-| 19,989 names (0.5 MB of text) | 12 ms | 17 ms | 2.6 MB (peak 5.6 MB) | 1.8 MB (peak 4.8 MB) |
-| 99,756 names (2.3 MB) | 39 ms | 82 ms | 11.8 MB (peak 26 MB) | 7.8 MB (peak 23 MB) |
-| 985,694 names (23 MB) | 0.25 s | 0.75 s | 114 MB (peak 254 MB) | 75 MB (peak 215 MB) |
+| 19,989 names (0.5 MB of text) | 10 ms | 17 ms | 2.6 MB (peak 5.1 MB) | 1.8 MB (peak 4.4 MB) |
+| 99,756 names (2.3 MB) | 31 ms | 78 ms | 11.8 MB (peak 25 MB) | 7.8 MB (peak 21 MB) |
+| 985,694 names (23 MB) | 0.11 s | 0.74 s | 114 MB (peak 236 MB) | 75 MB (peak 197 MB) |
 
 ```sh
 cargo bench --bench names -- --save-baseline before   # then, after a change:

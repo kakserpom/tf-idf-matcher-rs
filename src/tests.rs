@@ -1065,3 +1065,73 @@ fn a_matcher_read_back_has_no_spare_capacity() {
         }
     }
 }
+
+/// The postings made on all cores are those made a posting at a time: over three chunks of
+/// documents and several tasks of features, with features in some chunks only and in none, with
+/// counts of 65,535 and over, and with codes of either width.
+#[test]
+fn postings_in_parallel_are_the_serial_ones() {
+    let n_docs = (2usize << CHUNK_BITS) + 1234;
+    let n_features = 3 * FEATURES_PER_TASK + 8;
+    for many_weights in [false, true] {
+        let mut state = 12345u64;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        let rows: Vec<vectorizer::CountRow> = (0..n_docs)
+            .map(|doc| {
+                let mut row: Vec<u32> = Vec::new();
+                // Features 0..150 anywhere, some of them twice or thrice in a document.
+                for _ in 0..=next(6) {
+                    let feature = u32::try_from(next(150)).unwrap();
+                    row.extend(std::iter::repeat_n(feature, 1 + usize::from(next(5) == 0)));
+                }
+                // Feature 150 past the first chunk alone, the next ones in a document of 11.
+                if doc >= 1 << CHUNK_BITS && doc % 3 == 0 {
+                    row.push(150);
+                }
+                if doc % 11 == 0 {
+                    row.push(151 + u32::try_from(doc % 40).unwrap());
+                }
+                // Counts at and over what a `u16` holds; with `many_weights`, over 256 of them.
+                match doc {
+                    5 => row.extend(std::iter::repeat_n(7, 65_535)),
+                    70_000 => row.extend(std::iter::repeat_n(7, 70_000)),
+                    70_001 => row.extend(std::iter::repeat_n(152, 65_536)),
+                    _ => {}
+                }
+                if many_weights && doc < 400 {
+                    row.extend(std::iter::repeat_n(3, 10 + doc % 300));
+                }
+                row.sort_unstable();
+                row.into_boxed_slice()
+            })
+            .collect();
+        let mut doc_freqs = vec![0usize; n_features];
+        for row in &rows {
+            for (id, _) in vectorizer::counts(row) {
+                doc_freqs[id as usize] += 1;
+            }
+        }
+        assert_eq!(
+            doc_freqs[150..].iter().filter(|&&df| df == 0).count(),
+            n_features - 191
+        );
+        let weight = |id: u32, count: u32| f64::from(count) * (1.0 + f64::from(id) * 0.01);
+        let serial = Postings::from_rows_serial(&rows, &doc_freqs, weight);
+        let parallel = Postings::from_rows(rows, &doc_freqs, weight);
+        assert_eq!(
+            matches!(serial.codes, Codes::Wide(_)),
+            many_weights,
+            "the width of the codes"
+        );
+        // Not `assert_eq`: it would print both, megabytes of them.
+        #[allow(clippy::manual_assert_eq)]
+        {
+            assert!(parallel == serial);
+        }
+    }
+}

@@ -59,8 +59,8 @@ For 985,694 names, with MessagePack:
 | w/ strings | 96 MB | 0.05 s | 0.04 s |
 | w/o strings | 71 MB | 0.04 s | 0.02 s |
 
-Reading is about six times faster than building the matcher again (0.25 s on 18 cores, 0.75 s
-on one). The file compresses well if size matters more than load time.
+Reading is about three times faster than building the matcher again on 18 cores (0.11 s), and
+almost twenty times faster than on one (0.74 s). The file compresses well if size matters more than load time.
 
 ## Shared corpora
 
