@@ -156,6 +156,7 @@ fn blocked_scorer_matches_scan() {
             (2, Splitting::WithinWords),
             (3, Splitting::WithinWords),
             (3, Splitting::AcrossWords),
+            (3, Splitting::WholeString),
         ] {
             let mut matcher =
                 TFIDFMatcher::new_with_splitting(corpus.iter().cloned(), n, splitting).unwrap();
@@ -891,4 +892,33 @@ fn the_splitting_is_saved() {
     json.as_object_mut().unwrap().remove("splitting").unwrap();
     let old: TFIDFMatcher = serde_json::from_value(json).unwrap();
     assert_eq!(old.splitting(), Splitting::WithinWords);
+}
+
+/// The whole string, as `tfidf_matcher` splits it: no words, no marks at their edges, `,` `-` `.`
+/// `/` removed, and the spaces in the n-grams.
+#[test]
+fn n_grams_of_the_whole_string() {
+    let whole =
+        |text: &str, n: usize| TFIDFMatcher::split_into_ngrams(text, n, Splitting::WholeString);
+    assert_eq!(whole("Lets get", 3), "let ets ts␣ s␣g ␣ge get");
+    assert_eq!(
+        whole("PUTIN, Vladimir", 3),
+        "put uti tin in␣ n␣v ␣vl vla lad adi dim imi mir"
+    );
+    assert_eq!(
+        whole("Jean-Pierre", 4),
+        "jean eanp anpi npie pier ierr erre"
+    );
+    assert_eq!(whole("O'Brien", 3), "o'b 'br bri rie ien");
+    assert_eq!(whole("Li\tWei", 3), "li␣ i␣w ␣we wei");
+    assert_eq!(whole("Li", 3), "");
+    assert_eq!(whole("Li", 0), "");
+
+    let corpus = ["Ivanov Petr", "Petr Ivanov", "Joe Biden"];
+    let matcher = TFIDFMatcher::new_with_splitting(corpus, 3, Splitting::WholeString).unwrap();
+    assert_eq!(matcher.splitting(), Splitting::WholeString);
+    let found = matcher.find("IVANOV, Petr", 2).unwrap();
+    assert_eq!(found.matches[0].haystack_idx, 0);
+    assert_eq!(found.matches[0].confidence, 1.0);
+    assert!(found.matches[1].confidence < 1.0);
 }

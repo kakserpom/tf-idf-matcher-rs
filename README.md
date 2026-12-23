@@ -32,8 +32,9 @@ an index, and how the matcher works inside.
   `Putin Vladimir`)
 - Choose how a query is weighted: by the idf of the corpus (the default) or by its counts alone,
   for a matcher that only picks candidates for another scorer
-- Choose how text is split: n‑grams within words (the default; word order is not seen) or
-  across words too (some of the word order is kept)
+- Choose how text is split: n‑grams within words (the default; word order is not seen), across
+  words too (some of the word order is kept), or over the whole string as the Python
+  `tfidf_matcher` does (the same matches as that package, over 10 times as fast)
 - With the `serde` feature, write a fitted matcher out and read it back, so a large corpus is
   indexed once and not at every start (the inverted index goes out as byte strings; use a format
   with a bytes type, such as MessagePack or bincode)
@@ -103,9 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `TFIDFMatcher::new_with_splitting(haystack, ngram_length, splitting: Splitting)` /
   `from_shared_with_splitting(..)`  
   As `new` / `from_shared`, with the n‑grams split as `splitting` says: `Splitting::WithinWords`
-  (the default — `Putin Vladimir` and `Vladimir Putin` are the same) or `Splitting::AcrossWords`
+  (the default — `Putin Vladimir` and `Vladimir Putin` are the same), `Splitting::AcrossWords`
   (also the n‑grams from one word into the next, so a document with the query's words in its
-  order comes first). Chosen at the build and saved with the matcher. See
+  order comes first) or `Splitting::WholeString` (as the Python `tfidf_matcher` splits, with
+  the same matches). Chosen at the build and saved with the matcher. See
   [the book](https://kakserpom.github.io/tf-idf-matcher-rs/how-it-works.html#n-grams-across-words).
 
 - `find(&self, needle: &str, top_k: usize)`  

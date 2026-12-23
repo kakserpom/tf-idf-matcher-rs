@@ -107,6 +107,14 @@ pub enum Splitting {
     /// words, the one with them in its order comes first. With bigrams the two are the same, as
     /// no bigram runs across two words.
     AcrossWords,
+    /// As [tfidf_matcher](https://github.com/LouisTsiattalou/tfidf_matcher), the Python package,
+    /// splits: the text is not split into words and nothing marks where they start and end; `,`
+    /// `-` `.` `/` are removed, and the n-grams are those of the string as it is then, spaces and
+    /// other characters included — `Lets get` gives `let ets ts␣ s␣g ␣ge get` (with `␣` for the
+    /// space). For results that agree with that package's. The text is normalized as with the
+    /// other splittings (where `tfidf_matcher` only lowercases it, which is the same for ASCII
+    /// text), and any whitespace character counts as a space.
+    WholeString,
 }
 
 /// A TF-IDF based string matcher for finding approximate matches in a corpus.
@@ -984,6 +992,9 @@ impl TFIDFMatcher {
     /// split as `splitting` says.
     fn split_into_ngrams(text: &str, n: usize, splitting: Splitting) -> String {
         let text = &Self::normalize(text);
+        if splitting == Splitting::WholeString {
+            return Self::whole_string_ngrams(text, n);
+        }
         // Pre-calculate capacity: text length + underscores + 2 boundary chars
         let word_count = Self::words(text).count();
         let estimated_len = text.len() + word_count.saturating_sub(1) + 2;
@@ -1024,6 +1035,27 @@ impl TFIDFMatcher {
         }
         result
     }
+    /// The n-grams of [`Splitting::WholeString`] of the normalized `text`. A space is written as
+    /// `␣` in them, since the n-grams themselves are separated by spaces.
+    fn whole_string_ngrams(text: &str, n: usize) -> String {
+        let chars: Vec<char> = text
+            .chars()
+            .filter(|c| !matches!(c, ',' | '-' | '.' | '/'))
+            .map(|c| if c.is_whitespace() { '␣' } else { c })
+            .collect();
+        if n == 0 || chars.len() < n {
+            return String::new();
+        }
+        let mut result = String::with_capacity((chars.len() - n + 1) * (n + 1) * 2);
+        for window in chars.windows(n) {
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            result.extend(window);
+        }
+        result
+    }
+
     /// The corpus, shareable with another matcher via [`Self::from_shared`]. A match's
     /// [`MatchEntry::haystack_idx`] indexes it.
     #[must_use]

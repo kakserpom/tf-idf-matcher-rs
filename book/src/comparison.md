@@ -23,12 +23,19 @@ The two are not the same algorithm, so they do not give the same matches:
 
 | | Python | Rust |
 |---|---|---|
-| N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends; or [across words](how-it-works.md#n-grams-across-words) too |
+| N-grams | over the whole string, spaces included, across words | within words, with `_` marking where a word starts and ends; or [across words](how-it-works.md#n-grams-across-words) too; or [as Python](how-it-works.md#the-whole-string-as-in-python) |
 | Word order | partly kept (n-grams across words) | ignored (the default); or partly kept |
 | Normalization | lowercase; removes `,` `-` `.` `/` | NFKD and lowercase, `ß` as `ss`, `ς` as `σ`; every character other than a letter or digit separates words |
 | Query weights | idf of the corpus | idf of the corpus (the default), or the counts alone |
 | Search | every document scored, as a sparse matrix product | inverted index; only documents sharing an n-gram, with pruning |
 | API | `matcher(queries, corpus)` builds the index and answers all queries in one call | the index is built once and kept |
+
+Built with [`Splitting::WholeString`](how-it-works.md#the-whole-string-as-in-python), Rust
+splits as Python does, and returns the same 30 documents with the same scores for every one of
+the 1,800 queries below (600 at each size: `listed`, `clean`, and `listed` with the words in
+another order). The tables below compare Rust's default with Python; for the matches of the whole
+string, read Python's rows. Its speed is Rust's: a query of a million names takes 0.74 ms on one
+thread, against 1.0 ms within words and Python's 9.5 ms.
 
 `matcher()` builds the index again on every call. To time the index and the queries separately,
 its steps were run on their own, exactly as `matcher()` runs them.

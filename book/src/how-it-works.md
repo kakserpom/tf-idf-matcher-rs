@@ -67,14 +67,25 @@ right name from one that shares its other words (see [the comparison](comparison
 and costs where the order of the words differs between the corpus and the queries — `SURNAME,
 Given` against `Given SURNAME` — although the other order still shares most of the n-grams.
 
-| | `WithinWords` (the default) | `AcrossWords` |
-|---|---|---|
-| `Putin Vladimir` against `Vladimir Putin` | 1 | a little below 1 |
-| A misspelt word next to correctly spelt ones | the right name may come after others sharing those words | the right name is held up by the n-grams across its words |
-| The index | | about 7% larger for names, as fast to search |
+### The whole string, as in Python
 
-With bigrams the two are the same: no bigram runs across two words. The splitting is chosen when
-the matcher is built — the index is made of it — and is saved with the matcher.
+`Splitting::WholeString` splits as [tfidf_matcher](comparison.md), the Python package, does: the
+text is not split into words, and nothing marks where they start and end. `,` `-` `.` `/` are
+removed, and the n-grams are those of what is left, spaces and other characters included:
+`Lets get` gives `let ets ts␣ s␣g ␣ge get`. A matcher built so gives the matches of that
+package — on the 1,800 queries of [the comparison](comparison.md) the same 30 documents with the
+same scores — so it can replace it without changing the results.
+
+| | `WithinWords` (the default) | `AcrossWords` | `WholeString` |
+|---|---|---|---|
+| `Putin Vladimir` against `Vladimir Putin` | 1 | a little below 1 | further below |
+| A misspelt word next to correctly spelt ones | the right name may come after others sharing those words | the right name is held up by the n-grams across its words | as across words |
+| Punctuation | separates words | separates words | `,` `-` `.` `/` removed; the rest are characters of the n-grams (`O'Brien` has `o'b`) |
+| The index, for names | | about 7% larger, as fast to search | about the same size, a quarter faster to search |
+
+With bigrams `WithinWords` and `AcrossWords` are the same: no bigram runs across two words. The
+splitting is chosen when the matcher is built — the index is made of it — and is saved with the
+matcher.
 
 `TFIDFMatcher::features` returns the n-grams of a query that the corpus also has (as feature
 indices), which is useful to see why something did or did not match.
