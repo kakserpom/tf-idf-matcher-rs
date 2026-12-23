@@ -156,12 +156,12 @@ the corpus is in such an order that they pay.
 
 `cargo bench --bench names` times top-k retrieval over a large corpus of personal names — a
 synthetic one of about a million documents by default — for names of the corpus slightly misspelt
-(`listed`) and for names that are not in it (`clean`). One iteration is the whole set of 200
+(`hit`) and for names that are not in it (`miss`). One iteration is the whole set of 200
 queries.
 
 On an Apple M5 Pro (one thread, Rust 1.100, 0.4.0), the time of **one query**:
 
-| Corpus | `listed`, top 30 | `listed`, top 70 | `clean`, top 30 | `clean`, top 70 |
+| Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
 | 19,989 names | 73 µs | 80 µs | 71 µs | 81 µs |
 | 99,756 names | 111 µs | 119 µs | 101 µs | 108 µs |

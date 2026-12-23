@@ -8,13 +8,13 @@ use (`SURNAME, Given Patronymic`, `Given SURNAME`, …), sorted and deduplicated
 
 The time of one query, on one thread:
 
-| Corpus | `listed`, top 30 | `listed`, top 70 | `clean`, top 30 | `clean`, top 70 |
+| Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
 | 19,989 names | 73 µs | 80 µs | 71 µs | 81 µs |
 | 99,756 names | 111 µs | 119 µs | 101 µs | 108 µs |
 | 985,694 names | 1.05 ms | 1.12 ms | 0.97 ms | 1.03 ms |
 
-`listed` queries are names of the corpus with one letter changed; `clean` ones are made of words
+`hit` queries are names of the corpus with one letter changed; `miss` ones are made of words
 of two different names and are most likely not in the corpus. The time grows less than in
 proportion to the corpus: a query reads only the documents that share an n-gram with it, and the
 matcher passes over many of those without computing a similarity (see
@@ -52,7 +52,7 @@ Loading a saved index instead of building it takes 0.04 s for the million names;
 The [splitting](how-it-works.md#2-n-grams) changes the n-grams, and so the size of the index and
 the time of a query. For the million names, with trigrams, on one thread:
 
-| Splitting | Query, `listed` | Query, `clean` | Build, 18 threads | Index, saved without the strings |
+| Splitting | Query, `hit` | Query, `miss` | Build, 18 threads | Index, saved without the strings |
 |---|---:|---:|---:|---:|
 | `WithinWords` (the default) | 1.00 ms | 0.91 ms | 0.27 s | 71 MB |
 | `AcrossWords` | 1.03 ms | 0.91 ms | 0.26 s | 76 MB |

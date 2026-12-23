@@ -13,7 +13,7 @@ Both were run on the same data: the corpora and the 200 + 200 queries of the
 | Rust | `tf-idf-matcher` 0.4.0, Rust 1.100, release build |
 | Python | `tfidf_matcher` 0.3.0 (the latest release, the same code as on GitHub), Python 3.9.6, scikit-learn 1.6.1, NumPy 2.0.2, SciPy 1.13.1 |
 | Corpora | 19,989, 99,756 and 985,694 synthetic names, sorted |
-| Queries | 200 `listed` (a name of the corpus with one letter changed) and 200 `clean` (words of two different names), top 30 |
+| Queries | 200 `hit` (a name of the corpus with one letter changed) and 200 `miss` (words of two different names), top 30 |
 
 Below, **Rust** is this crate, `tf-idf-matcher`, and **Python** is `tfidf_matcher`.
 
@@ -32,7 +32,7 @@ Python does, and — as its default query weighting is Python's — gives the sa
 | Search | every document scored, as a sparse matrix product | inverted index; only documents sharing an n-gram, with pruning | as by default |
 | API | `matcher(queries, corpus)` builds the index and answers all queries in one call | the index is built once and kept | as by default |
 
-On the 1,800 queries below (600 at each size: `listed`, `clean`, and `listed` with the words in
+On the 1,800 queries below (600 at each size: `hit`, `miss`, and `hit` with the words in
 another order) Rust with `WholeString` returns the same 30 documents with the same scores as
 Python, for every query. What can still differ:
 
@@ -55,7 +55,7 @@ its steps were run on their own, exactly as `matcher()` runs them.
 A search of the crate runs on one thread: more cores do not make one query faster, they let
 more queries run at once. So there are two figures — how long one query takes, and how many
 queries a machine answers — and the second is shown as the time per query of a batch. Both are
-for `listed` queries; `clean` ones are up to 12% faster on both sides.
+for `hit` queries; `miss` ones are up to 12% faster on both sides.
 
 ### One query
 
@@ -177,7 +177,7 @@ Rust's search memory does not grow with the corpus or the batch (see
 
 ## Matches
 
-For `listed` queries the right answer is known — the name the query was made from. How often each
+For `hit` queries the right answer is known — the name the query was made from. How often each
 puts it first, in the top 10 and in the top 30:
 
 | Corpus | | First | Top 10 | Top 30 |
@@ -217,7 +217,7 @@ Measured on 2,000 queries of the same kind rather than 200, Rust puts the right 
 
 ### Words in another order
 
-The `listed` queries have their words in the order of the names they were made from, which is
+The `hit` queries have their words in the order of the names they were made from, which is
 what n-grams across words reward. With the first word of each query moved to the end
 (`DAIOV Deumor` for `Dmumor DAIOV`, `Vladimir PUTIN` for `PUTIN, Vladimir`), as when a list
 writes `SURNAME, Given` and the queries come as `Given SURNAME`:
@@ -241,7 +241,7 @@ queries.
 
 ### Agreement
 
-The two agree on the best match for 97–100% of the `listed` queries, and for 43–68% of the `clean`
+The two agree on the best match for 97–100% of the `hit` queries, and for 43–68% of the `miss`
 ones, which have no right answer and many near-equal candidates; their top 30 have 57–75% of
 their documents in common.
 

@@ -108,11 +108,11 @@ fn synthetic_corpus(n_docs: usize) -> Vec<String> {
     corpus
 }
 
-/// `(listed, clean)`: names of the corpus with a letter changed, and names put together from
+/// `(hit, miss)`: names of the corpus with a letter changed, and names put together from
 /// the words of two of its names, which the corpus (most likely) does not hold.
 fn queries_from(corpus: &[String], n: usize) -> (Vec<String>, Vec<String>) {
     let mut rng = Lcg(0x9e37_79b9_7f4a_7c15);
-    let listed = (0..n)
+    let hit = (0..n)
         .map(|_| {
             let mut chars: Vec<char> = corpus[rng.next(corpus.len())].chars().collect();
             let letters: Vec<usize> = (0..chars.len())
@@ -124,7 +124,7 @@ fn queries_from(corpus: &[String], n: usize) -> (Vec<String>, Vec<String>) {
             chars.into_iter().collect()
         })
         .collect();
-    let clean = (0..n)
+    let miss = (0..n)
         .map(|_| {
             let (a, b) = (
                 &corpus[rng.next(corpus.len())],
@@ -135,7 +135,7 @@ fn queries_from(corpus: &[String], n: usize) -> (Vec<String>, Vec<String>) {
             format!("{head} {tail}")
         })
         .collect();
-    (listed, clean)
+    (hit, miss)
 }
 
 fn lines_of(path: &str) -> Vec<String> {
@@ -158,8 +158,8 @@ fn bench_names(c: &mut Criterion) {
                 .unwrap_or(1_000_000),
         ),
     };
-    let (listed, clean) = queries_from(&corpus, QUERIES);
-    let mut sets = vec![("listed", listed), ("clean", clean)];
+    let (hit, miss) = queries_from(&corpus, QUERIES);
+    let mut sets = vec![("hit", hit), ("miss", miss)];
     if let Ok(path) = std::env::var("TFIDF_BENCH_QUERIES") {
         sets = vec![("given", lines_of(&path))];
     }
