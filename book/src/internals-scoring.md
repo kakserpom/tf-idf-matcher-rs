@@ -17,19 +17,20 @@ best `top_k` are offered to it (see [The floor](#the-floor)).
 
 With a million documents, the score array is 8 MB, and adding a posting into it is a cache miss —
 the time goes into waiting for memory. So for a large corpus the matcher goes over the corpus
-**a block of 4,096 documents at a time**:
+**a block of 8,192 documents at a time**:
 
 - For each block, every feature of the query adds its postings in that block into a block-local
-  array of 32 KiB, which stays in the L1 cache or close to it. Each feature keeps its place in its
+  array of 64 KiB, which stays in the L1 or L2 cache. Each feature keeps its place in its
   list, so the lists are still read once, front to back.
 - At the end of the block, its documents that can get into the selection are offered to it, and
   the array is cleared for the next block.
 
-The size is a trade-off rather than the cache's: on an Apple M5 Pro, whose L1 would hold a block
-of 16,384 documents, that one is 10–12% slower and one of 32,768 27%; one of 2,048 is 4–6%
-slower, and one of 1,024 9–10%, from the work done once per block. On an AMD EPYC 9554 (Zen 4)
-the array fills all of its 32 KiB L1, and yet blocks of 2,048 to 8,192 documents take the same
-time, within the noise, and one of 1,024 is 2–7% slower. `benches/block_sizes.sh` measures them on
+The size is a trade-off rather than the cache's. A larger block does less of what is done once
+per block, but its array is further from the core; the array is gone over in order once per
+block, though, and a posting adds into it at a scattered place. On an Apple M5 Pro and an AMD
+EPYC 9554 (Zen 4) alike, blocks of 8,192 and 16,384 documents are the fastest, within the noise
+of each other; at a million documents one of 4,096 is 1–6% slower, and one of 2,048 3–10%. On
+Zen 4 that is with an array of twice its 32 KiB L1. `benches/block_sizes.sh` measures them on
 a machine of one's own, and the build can use another size; see
 [Performance](performance.md#the-block-size).
 
@@ -61,7 +62,7 @@ The documents are grouped in **cells** of 32. For each feature and each cell whe
 matcher keeps the most that the feature can add to the similarity of a document in that cell
 (the greatest `weight / norm` among them). Summing those maxima over the query's features gives a
 **bound** for the cell: no document in it can score higher. Before a block is read, the bounds of
-its 128 cells are computed, and the postings of cells whose bound is below the floor are not read.
+its 256 cells are computed, and the postings of cells whose bound is below the floor are not read.
 
 The bounds are only worth keeping when the cells are few compared to the postings — when a
 feature's postings come in runs within the same cell, which is what a sorted corpus gives. When

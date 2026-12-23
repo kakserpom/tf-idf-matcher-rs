@@ -153,7 +153,7 @@ corpus of 2.8 million names that leaves about 3% of the runs to read. The bounds
 build, and again when a saved matcher is read (they are not serialized), and are kept only where
 the corpus is in such an order that they pay.
 
-The block is 4,096 documents. On a CPU where another size is faster, the build environment
+The block is 8,192 documents. On a CPU where another size is faster, the build environment
 variable `TFIDF_BLOCK_BITS` sets it as a power of two (for example in the `[env]` section of
 `.cargo/config.toml`); `benches/block_sizes.sh` measures the sizes on your machine.
 
@@ -164,13 +164,13 @@ synthetic one of about a million documents by default — for names of the corpu
 (`hit`) and for names that are not in it (`miss`). One iteration is the whole set of 200
 queries.
 
-On an Apple M5 Pro (one thread, Rust 1.100, 0.4.2), the time of **one query**:
+On an Apple M5 Pro (one thread, Rust 1.100, 0.4.3), the time of **one query**:
 
 | Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 57 µs | 64 µs | 55 µs | 62 µs |
-| 99,756 names | 91 µs | 102 µs | 82 µs | 92 µs |
-| 985,694 names | 0.86 ms | 0.91 ms | 0.78 ms | 0.79 ms |
+| 19,989 names | 22 µs | 34 µs | 22 µs | 34 µs |
+| 99,756 names | 79 µs | 96 µs | 73 µs | 88 µs |
+| 985,694 names | 0.69 ms | 0.70 ms | 0.62 ms | 0.64 ms |
 
 Building the matcher, and the heap it holds — with `new`, the corpus strings included, and with
 `builder(3).keep_haystack(false)`, which never holds them. In brackets, the most heap the build

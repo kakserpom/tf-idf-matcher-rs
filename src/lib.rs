@@ -666,10 +666,11 @@ impl Cells {
     }
 }
 
-/// Documents per block of the blocked scorer: its block-local score array is 32 KiB. On an Apple M5 Pro this is the fastest: 2^11 is 4–6%
-/// slower, 2^10 9–10% (from what is done once per block), 2^14 10–12% and 2^15 27%, though its
-/// 128 KiB L1 would hold them. On an AMD EPYC 9554 (Zen 4) the array is all of its 32 KiB L1, and
-/// yet 2^11 to 2^13 take the same time, within the noise; 2^10 is 2–7% slower.
+/// Documents per block of the blocked scorer: its block-local score array is 64 KiB. On an Apple
+/// M5 Pro and an AMD EPYC 9554 (Zen 4) alike, 2^13 and 2^14 are the fastest, within the noise of
+/// each other; at a million documents 2^12 is 1–6% slower and 2^11 3–10%. Zen 4 is as fast with
+/// the array twice its 32 KiB L1: the array is gone over in order once per block, and the
+/// scattered adds into it are few per line.
 ///
 /// The build environment variable `TFIDF_BLOCK_BITS` sets it as a power of two, from 5 (one cell)
 /// to 16 (a chunk), for a machine where another size is faster; `benches/block_sizes.sh`
@@ -679,7 +680,7 @@ const BLOCK: u32 = 1 << BLOCK_BITS;
 /// See [`BLOCK`].
 const BLOCK_BITS: u32 = match option_env!("TFIDF_BLOCK_BITS") {
     Some(bits) => parse_block_bits(bits),
-    None => 12,
+    None => 13,
 };
 
 /// `TFIDF_BLOCK_BITS` as a number, checked at compile time.

@@ -99,6 +99,6 @@ strings for its build and does not keep a reference at all.
 ## Memory per thread
 
 Searching allocates nothing in the steady state: each thread keeps a small scratch area that is
-reused from one query to the next. It is 12 bytes per document — at most 384 KiB — for a corpus
-of up to 32,768 documents, and about 100 KiB for a larger one. The scratch area stays with the
+reused from one query to the next. It is 8 bytes per document, rounded up to a power of two — at
+most 256 KiB — for a corpus of up to 32,768 documents, and about 70 KiB for a larger one. The scratch area stays with the
 thread until the thread ends.
