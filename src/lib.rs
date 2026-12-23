@@ -1290,12 +1290,12 @@ impl TFIDFMatcher {
     /// selection's floor is known while the later blocks are scored: a document whose score
     /// cannot reach it is passed over without the division a similarity takes, and a cell of
     /// documents none of which can (see [`Cells`]) is not read at all.
-    fn top_k_matches<'a>(
-        &'a self,
+    fn top_k_matches(
+        &self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
         limit: Limit,
-    ) -> Vec<MatchEntry<'a>> {
+    ) -> Vec<MatchEntry<'_>> {
         if limit.top_k == 0 || q_norm == 0.0 {
             return Vec::new();
         }
@@ -1312,12 +1312,12 @@ impl TFIDFMatcher {
     }
 
     /// [`Self::top_k_matches`] for a corpus and a query of positive weights.
-    fn top_k_matches_blocked<'a>(
-        &'a self,
+    fn top_k_matches_blocked(
+        &self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
         limit: Limit,
-    ) -> Vec<MatchEntry<'a>> {
+    ) -> Vec<MatchEntry<'_>> {
         let cells = self.cells.as_ref();
         let features = self.query_features(needle_v, q_norm, cells);
         let mut top = Top::new(limit);
