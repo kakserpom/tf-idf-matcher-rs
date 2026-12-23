@@ -19,8 +19,6 @@
 use sprs::{CompressedStorage, CsMat, CsVec};
 use std::collections::HashMap;
 
-/// Smooth inverse document frequency, matching linfa's `TfIdfMethod::Smooth`.
-// Document counts and frequencies are small integers; f64 represents them exactly here.
 /// One document's distinct features, ascending, with their counts.
 ///
 /// Stored as the document's feature occurrences, ascending — a feature that occurs `k` times is
@@ -29,8 +27,9 @@ use std::collections::HashMap;
 /// largest thing building a matcher holds.
 pub(crate) type CountRow = Box<[u32]>;
 
-/// The `(feature, count)` pairs of a [`CountRow`], ascending by feature.
-pub(crate) fn counts(row: &[u32]) -> impl Iterator<Item = (u32, u32)> + '_ {
+/// The `(feature, count)` pairs of a [`CountRow`], or of any sorted features, ascending by
+/// feature.
+pub(crate) fn counts<T: Copy + PartialEq>(row: &[T]) -> impl Iterator<Item = (T, u32)> + '_ {
     row.chunk_by(|a, b| a == b).map(|run| {
         (
             run[0],
@@ -39,6 +38,8 @@ pub(crate) fn counts(row: &[u32]) -> impl Iterator<Item = (u32, u32)> + '_ {
     })
 }
 
+/// Smooth inverse document frequency, matching linfa's `TfIdfMethod::Smooth`.
+// Document counts and frequencies are small integers; f64 represents them exactly here.
 #[allow(clippy::cast_precision_loss)]
 #[inline]
 fn smooth_idf(n: usize, df: usize) -> f64 {
@@ -127,14 +128,7 @@ impl Vectorizer {
             .filter_map(|token| self.vocabulary.get(token).copied())
             .collect();
         ids.sort_unstable();
-        ids.chunk_by(|a, b| a == b)
-            .map(|run| {
-                (
-                    run[0],
-                    u32::try_from(run.len()).expect("a document of over 4G tokens"),
-                )
-            })
-            .collect()
+        counts(&ids).collect()
     }
 
     /// Transforms `docs` into a `(n_docs, n_features)` sparse TF-IDF matrix (CSR).
