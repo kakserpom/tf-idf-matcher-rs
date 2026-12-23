@@ -67,7 +67,7 @@ Searches several queries and returns one `Needle` per query, in the same order. 
 as calling `find` for each: a query's matches do not depend on the other queries.
 
 `find_many` spreads the queries over rayon's threads, each query on one of them: on 18 threads
-the 200 queries of a million names take 20 ms, against 200 ms one after another. It uses the pool
+the 200 queries of a million names take 16 ms, against 170 ms one after another. It uses the pool
 it is called within, so a pool of your own limits its threads (see
 [Concurrency](concurrency.md#many-queries-on-all-cores)).
 

@@ -668,20 +668,21 @@ impl Cells {
     }
 }
 
-/// Documents per block of the blocked scorer. Its block-local score array (16 KiB, and up to 8
-/// KiB of touched documents) stays in the L1 data cache of any current CPU — 32 KiB and up. On an Apple
-/// M5 Pro larger blocks are slower even where its 128 KiB L1 would hold them (4% at 2^13, 20% at
-/// 2^15), and smaller ones (12% at 2^10) spend more on what is done once per block. On an AMD
-/// EPYC 9554 (Zen 4) all from 2^10 to 2^15 take the same time, within 2%; 2^9 is 7–14% slower.
+/// Documents per block of the blocked scorer: its block-local score array is 32 KiB, and up to
+/// 16 KiB more of touched documents. On an Apple M5 Pro this is the fastest: 2^11 is 4–6%
+/// slower, 2^10 9–10% (from what is done once per block), 2^14 10–12% and 2^15 27%, though its
+/// 128 KiB L1 would hold them. On an AMD EPYC 9554 (Zen 4) the array is all of its 32 KiB L1, and
+/// yet 2^11 to 2^13 take the same time, within the noise; 2^10 is 2–7% slower.
 ///
-/// For measuring other sizes, the build environment variable `TFIDF_BLOCK_BITS` sets it as a
-/// power of two, from 5 (one cell) to 16 (a chunk); see `benches/block_sizes.rs`.
+/// The build environment variable `TFIDF_BLOCK_BITS` sets it as a power of two, from 5 (one cell)
+/// to 16 (a chunk), for a machine where another size is faster; `benches/block_sizes.sh`
+/// measures them.
 const BLOCK: u32 = 1 << BLOCK_BITS;
 
 /// See [`BLOCK`].
 const BLOCK_BITS: u32 = match option_env!("TFIDF_BLOCK_BITS") {
     Some(bits) => parse_block_bits(bits),
-    None => 11,
+    None => 12,
 };
 
 /// `TFIDF_BLOCK_BITS` as a number, checked at compile time.
@@ -950,15 +951,24 @@ struct BlockScratch {
 impl Default for BlockScratch {
     fn default() -> Self {
         Self {
-            scores: Box::new([0.0; BLOCK as usize]),
-            touched: Box::new([0; TOUCHED_SLOTS]),
+            scores: boxed_array(0.0),
+            touched: boxed_array(0),
             cursors: Vec::new(),
             cell_cursors: Vec::new(),
             spans: Vec::new(),
-            cell_bounds: Box::new([0.0; CELLS_PER_BLOCK]),
-            live: Box::new([true; CELLS_PER_BLOCK]),
+            cell_bounds: boxed_array(0.0),
+            live: boxed_array(true),
         }
     }
+}
+
+/// An array of `N` copies of `value`, made on the heap: the arrays of a block of 2^16 documents
+/// are half a megabyte, too much to pass through the stack.
+fn boxed_array<T: Clone, const N: usize>(value: T) -> Box<[T; N]> {
+    vec![value; N]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("a vec of N elements"))
 }
 
 impl BlockScratch {
