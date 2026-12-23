@@ -584,7 +584,7 @@ fn an_exact_copy_has_a_similarity_of_one() {
                         .map_or(0.0, |(pos, _)| q * list.values[list.codes.get(pos)])
                 })
                 .sum();
-            let similarity = matcher.similarity(dot, q_norm, idx);
+            let similarity = super::similarity(dot, q_norm, matcher.haystack_norm[idx]);
             assert!((similarity - 1.0).abs() < 1e-12, "{doc}: {similarity}");
         }
     }
@@ -707,7 +707,7 @@ fn a_query_weighted_by_its_counts() {
         })
         .sum();
     // (A match's confidence is rounded to two decimals.)
-    assert!((by_count.similarity(dot, q_norm, 0) - copy).abs() <= 0.005);
+    assert!((super::similarity(dot, q_norm, by_count.haystack_norm[0]) - copy).abs() <= 0.005);
     assert_eq!(
         by_idf.find("Vladimir Putin", 1).unwrap().matches[0].confidence,
         1.0

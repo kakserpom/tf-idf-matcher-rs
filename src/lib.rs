@@ -400,13 +400,25 @@ impl PostingList<'_> {
     }
 
     /// `q_weight * weight` for each of the feature's weights — the products the scorers add, so
-    /// a posting's contribution is the same `f64` as with its weight stored inline.
+    /// a posting's contribution is the same `f64` as with its weight stored inline — and 0.0 after
+    /// them up to a power of two, for [`masked`].
     fn products(&self, q_weight: f64) -> Vec<f64> {
-        self.values
+        let mut products: Vec<f64> = self
+            .values
             .iter()
             .map(|&d_weight| q_weight * d_weight)
-            .collect()
+            .collect();
+        products.resize(products.len().next_power_of_two(), 0.0);
+        products
     }
+}
+
+/// Products as [`PostingList::products`] makes them, and the mask to index them with: a weight's
+/// code masked with it is the same — it is below the number of weights — and the compiler sees
+/// it is within them, which it then indexes with no bounds check.
+fn masked(products: &[f64]) -> (&[f64], usize) {
+    let mask = products.len().saturating_sub(1);
+    (&products[..=mask], mask)
 }
 
 #[cfg(test)]
@@ -817,35 +829,41 @@ impl QueryFeature<'_> {
         scores: &mut BlockScores,
         by_cells: Option<(LiveCells<'_>, usize, bool)>,
     ) -> usize {
-        let products = &self.products;
+        let (products, mask) = masked(&self.products);
+        // Cut to the documents' length, so that the compiler sees a position of `docs` is one
+        // of the codes too.
+        let codes = match self.list.codes {
+            CodeSlice::Narrow(codes) => CodeSlice::Narrow(&codes[..docs.len()]),
+            CodeSlice::Wide(codes) => CodeSlice::Wide(&codes[..docs.len()]),
+        };
         // Most n-grams occur once per document, so a single weight is the usual case; otherwise
         // one loop per code width, so the width is not tested per posting.
         match by_cells {
             Some((_, postings, true)) => pos + postings,
             Some((cells, postings, false)) => {
-                match (products.as_slice(), self.list.codes) {
+                match (products, codes) {
                     (&[product], _) => cells.accumulate(docs, pos, block, scores, |_| product),
                     (_, CodeSlice::Narrow(codes)) => {
                         cells.accumulate(docs, pos, block, scores, |pos| {
-                            products[usize::from(codes[pos])]
+                            products[usize::from(codes[pos]) & mask]
                         });
                     }
                     (_, CodeSlice::Wide(codes)) => {
                         cells.accumulate(docs, pos, block, scores, |pos| {
-                            products[usize::from(codes[pos])]
+                            products[usize::from(codes[pos]) & mask]
                         });
                     }
                 }
                 pos + postings
             }
-            None => match (products.as_slice(), self.list.codes) {
+            None => match (products, codes) {
                 (&[product], _) => block.accumulate(docs, pos, scores, |_| product),
-                (_, CodeSlice::Narrow(codes)) => {
-                    block.accumulate(docs, pos, scores, |pos| products[usize::from(codes[pos])])
-                }
-                (_, CodeSlice::Wide(codes)) => {
-                    block.accumulate(docs, pos, scores, |pos| products[usize::from(codes[pos])])
-                }
+                (_, CodeSlice::Narrow(codes)) => block.accumulate(docs, pos, scores, |pos| {
+                    products[usize::from(codes[pos]) & mask]
+                }),
+                (_, CodeSlice::Wide(codes)) => block.accumulate(docs, pos, scores, |pos| {
+                    products[usize::from(codes[pos]) & mask]
+                }),
             },
         }
     }
@@ -1074,6 +1092,14 @@ impl Top {
 thread_local! {
     static SCRATCH: RefCell<ScoreScratch> = RefCell::new(ScoreScratch::default());
     static BLOCK_SCRATCH: RefCell<BlockScratch> = RefCell::new(BlockScratch::default());
+}
+
+/// The cosine similarity of a document of norm `norm` with dot product `score` against a query
+/// of norm `q_norm`.
+#[inline]
+fn similarity(score: f64, q_norm: f64, norm: f64) -> f64 {
+    let denom = q_norm * norm;
+    if denom == 0.0 { 0.0 } else { score / denom }
 }
 
 /// Rounds a similarity score to 2 decimal places.
@@ -1514,14 +1540,6 @@ impl TFIDFMatcher {
             .collect()
     }
 
-    /// The cosine similarity of document `d` with dot product `score` against a query of norm
-    /// `q_norm`, exactly as the scan computes it.
-    #[inline]
-    fn similarity(&self, score: f64, q_norm: f64, d: usize) -> f64 {
-        let denom = q_norm * self.haystack_norm[d];
-        if denom == 0.0 { 0.0 } else { score / denom }
-    }
-
     /// Offers to `top` the documents of `scores` — of documents `first` on, a cell of them after
     /// another — that can be taken in, and clears `scores`. A score of 0.0 is a document that
     /// has none of the query's features, and is passed over. So is one not above `norm *
@@ -1566,7 +1584,7 @@ impl TFIDFMatcher {
                 let score = std::mem::replace(score, 0.0);
                 if score != 0.0 && score > norm * *floor_dot {
                     let doc = first + cell * CELL + offset;
-                    if top.offer(self.similarity(score, q_norm, doc), doc) {
+                    if top.offer(similarity(score, q_norm, norm), doc) {
                         // Lowered whichever its sign (a corpus of negative weights is scanned).
                         let dot = top.floor() * q_norm;
                         *floor_dot = dot - dot.abs() * 1e-9;
@@ -1603,6 +1621,7 @@ impl TFIDFMatcher {
                     continue;
                 };
                 let products = list.products(q_weight);
+                let (products, code_mask) = masked(&products);
                 let mut add = |doc: u32, product: f64| {
                     scores[doc as usize & mask] += product;
                 };
@@ -1612,7 +1631,7 @@ impl TFIDFMatcher {
                     let docs = &list.docs[range.clone()];
                     // Most n-grams occur once per document, so a single weight is the usual
                     // case; otherwise one loop per code width.
-                    match (products.as_slice(), list.codes) {
+                    match (products, list.codes) {
                         (&[product], _) => {
                             for &doc in docs {
                                 add(base | u32::from(doc), product);
@@ -1620,12 +1639,18 @@ impl TFIDFMatcher {
                         }
                         (_, CodeSlice::Narrow(codes)) => {
                             for (&doc, &code) in docs.iter().zip(&codes[range]) {
-                                add(base | u32::from(doc), products[usize::from(code)]);
+                                add(
+                                    base | u32::from(doc),
+                                    products[usize::from(code) & code_mask],
+                                );
                             }
                         }
                         (_, CodeSlice::Wide(codes)) => {
                             for (&doc, &code) in docs.iter().zip(&codes[range]) {
-                                add(base | u32::from(doc), products[usize::from(code)]);
+                                add(
+                                    base | u32::from(doc),
+                                    products[usize::from(code) & code_mask],
+                                );
                             }
                         }
                     }
