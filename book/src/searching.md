@@ -66,20 +66,10 @@ for needle in &results {
 Searches several queries and returns one `Needle` per query, in the same order. It is the same
 as calling `find` for each: a query's matches do not depend on the other queries.
 
-`find_many` runs the queries one after another on the calling thread. To use several cores, call
-`find` for each query in parallel:
-
-```rust
-use rayon::prelude::*;
-# use tf_idf_matcher::TFIDFMatcher;
-# let matcher = TFIDFMatcher::new(["Vladimir Putin", "Joe Biden"], 3).unwrap();
-# let queries = vec!["vladimr putn", "joe bidden"];
-
-let results: Vec<_> = queries
-    .par_iter()
-    .map(|q| matcher.find(q, 5).unwrap())
-    .collect();
-```
+`find_many` spreads the queries over rayon's threads, each query on one of them: on 18 threads
+the 200 queries of a million names take 20 ms, against 200 ms one after another. It uses the pool
+it is called within, so a pool of your own limits its threads (see
+[Concurrency](concurrency.md#many-queries-on-all-cores)).
 
 ## Query weighting
 

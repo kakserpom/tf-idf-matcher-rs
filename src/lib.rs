@@ -1584,8 +1584,14 @@ impl TFIDFMatcher {
             .collect()
     }
 
-    /// Finds the top-k matches for each of several needle strings: [`Self::find`] for each, in
-    /// order. Each needle is searched on its own, so its matches do not depend on the others.
+    /// Finds the top-k matches for each of several needle strings: [`Self::find`] for each,
+    /// returned in the order of the needles. Each needle is searched on its own, so its matches
+    /// do not depend on the others.
+    ///
+    /// The needles are searched in parallel on rayon's current pool — the global one, or the
+    /// pool this is called within (`ThreadPool::install`), which limits the threads it uses.
+    /// Each search runs on one thread, so a batch takes as long as its share of searches per
+    /// thread.
     ///
     /// # Errors
     /// Currently infallible; the `Result` is retained for API stability (see [`MatcherError`]).
@@ -1594,9 +1600,10 @@ impl TFIDFMatcher {
         needles: impl Into<Vec<&'a str>>,
         top_k: usize,
     ) -> Result<Vec<Needle<'a>>, MatcherError> {
+        use rayon::prelude::*;
         needles
             .into()
-            .into_iter()
+            .into_par_iter()
             .map(|needle| self.find(needle, top_k))
             .collect()
     }

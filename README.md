@@ -135,8 +135,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   [the book](https://kakserpom.github.io/tf-idf-matcher-rs/how-it-works.html#weighting-the-query-by-its-counts).
 
 - `find_many(&self, needles: Vec<&str>, top_k: usize)`  
-  Returns a vector of `Needle` structs, one per query string: `find` for each, so a query's
-  matches do not depend on the other queries.
+  Returns a vector of `Needle` structs, one per query string, in their order: `find` for each,
+  so a query's matches do not depend on the other queries. The queries are searched in parallel
+  on rayon's current pool.
 
 - `features(&self, needle: &str)`  
   Returns the indices of active TF-IDF features for a given query.

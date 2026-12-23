@@ -619,6 +619,19 @@ fn find_many_is_find_for_each() {
             assert_eq!(key(result), key(&matcher.find(needle, 3).unwrap()));
         }
     }
+    // A batch large enough to be spread over the threads comes back in the order of the needles.
+    let words = ["vladimir", "putn", "joe", "bidn", "vladimirovich", "zzz"];
+    let batch: Vec<String> = (0..1000)
+        .map(|i| format!("{} {}", words[i % words.len()], words[i * 7 % words.len()]))
+        .collect();
+    let results = matcher
+        .find_many(batch.iter().map(String::as_str).collect::<Vec<_>>(), 3)
+        .unwrap();
+    assert_eq!(results.len(), batch.len());
+    for (needle, result) in batch.iter().zip(&results) {
+        assert_eq!(result.needle, needle);
+        assert_eq!(key(result), key(&matcher.find(needle, 3).unwrap()));
+    }
 }
 
 /// Punctuation, symbols and `_` separate words, as whitespace does; letters with their combining

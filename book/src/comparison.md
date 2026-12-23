@@ -90,7 +90,7 @@ The 200 queries answered as a batch: the time of the whole batch, divided by 200
   (9.5 ms against 11.4 ms).
 - *Rust, 1 thread*: the queries one after another — the same as one query, as there is no batch
   effect.
-- *Rust, 18 threads*: the queries spread over 18 threads with rayon's `par_iter`, each still on
+- *Rust, 18 threads*: the queries spread over 18 threads by `find_many`, each still on
   one thread. A query takes as long as on its own (1.0 ms at a million names), but 18 of them run
   at once: some 10,000 queries a second at a million names.
 

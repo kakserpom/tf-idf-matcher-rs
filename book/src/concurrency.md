@@ -5,24 +5,30 @@ by any number of threads with no locking.
 
 ## Many queries on all cores
 
-With [rayon](https://crates.io/crates/rayon):
+[`find_many`](searching.md#find_many) searches a batch of queries on all cores, through
+[rayon](https://crates.io/crates/rayon)'s global pool, and returns the results in the order of
+the queries:
 
 ```rust
-use rayon::prelude::*;
 use tf_idf_matcher::TFIDFMatcher;
 
 # let corpus = vec!["Vladimir Putin", "Joe Biden"];
 # let queries = vec!["vladimr putn", "joe bidden"];
 let matcher = TFIDFMatcher::new(corpus, 3).unwrap();
 
-let best: Vec<Option<usize>> = queries
-    .par_iter()
-    .map(|q| {
-        let result = matcher.find(q, 1).unwrap();
-        result.matches.first().map(|m| m.haystack_idx)
-    })
+let best: Vec<Option<usize>> = matcher
+    .find_many(queries, 1)
+    .unwrap()
+    .iter()
+    .map(|result| result.matches.first().map(|m| m.haystack_idx))
     .collect();
 ```
+
+To limit its threads, call it inside a pool of your own
+(`rayon::ThreadPoolBuilder::new().num_threads(4).build()?.install(|| ...)`), or set
+`RAYON_NUM_THREADS`. For queries that arrive one by one rather than as a batch, call `find` from
+your own threads — see below; and to do more per query than the search, `par_iter` over the
+queries with `find` in the closure does the same as `find_many`.
 
 A query is a few microseconds to a millisecond of work on one thread, so there is no point
 splitting one query across threads; spread the queries instead. More cores answer more queries
