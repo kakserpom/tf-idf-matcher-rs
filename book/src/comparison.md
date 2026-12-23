@@ -104,6 +104,37 @@ the queries on one thread.
 
 ## Memory
 
+Two figures again: what the index holds while it serves queries, and the most a process takes
+at once, which is reached while it builds the index or answers queries.
+
+### The index
+
+The heap held by what a search needs, once it is built:
+
+| Corpus | Python | Python, with the strings | Rust, without the strings | Rust, with the strings |
+|---|---:|---:|---:|---:|
+| 19,989 | 5.6 MB | 7.2 MB | 1.7 MB | 2.5 MB |
+| 99,756 | 26 MB | 34 MB | 7.4 MB | 11.4 MB |
+| 985,694 | 252 MB | 332 MB | 72 MB | 110 MB |
+
+- *Python*: the fitted `TfidfVectorizer` and `NearestNeighbors`, measured with `tracemalloc`
+  (which counts NumPy's arrays too). Nearly all of it is the TF-IDF matrix that
+  `NearestNeighbors` keeps — its own copy of it, at 12 bytes per n-gram of a document: an `f64`
+  value and an `i32` column. While `matcher()` runs it also holds the matrix it fitted, a second
+  copy: 504 MB at a million names.
+- *Python, with the strings*: and the corpus as a list of Python strings, which a search needs to
+  return them — 80 MB at a million names, as each `str` object takes some 60 bytes besides its
+  text.
+- *Rust*: the matcher, measured with a counting allocator (see
+  [Performance](performance.md#building)); without the strings as
+  [built without them](memory.md#building-without-the-strings) or read back so. A posting takes
+  about 3 bytes (see [The inverted index](internals-index.md#postings)), and a string 16 bytes
+  besides its text.
+
+At a million names the index of Rust is 3.5 times smaller, and with the strings 3 times.
+
+### The peak
+
 The peak resident memory of a process that answers the 400 queries:
 
 | Corpus | Python | Rust | Rust, without the strings | Rust, loaded without the strings |
@@ -128,8 +159,8 @@ itself: the peak is reached during the build, before the strings can be dropped.
 
 About 160 MB of Python's figure is the Python interpreter with scikit-learn loaded, before
 any data. Most of the rest is the search: `kneighbors` makes a dense row of distances to every
-document for each query. At a million names, the index takes about 600 MB, a single query brings
-the process to 1.5 GB, and a batch of 200 to 5.7 GB.
+document for each query. At a million names, the build peaks at 584 MB of heap, a single query
+brings the process to 1.5 GB, and a batch of 200 to 5.7 GB.
 
 Rust's search memory does not grow with the corpus or the batch (see
 [Memory](memory.md#memory-per-thread)); its peak is the build.
@@ -211,8 +242,10 @@ their documents in common.
   grows with the corpus, because it reads only the documents that share n-grams with the query
   while Python scores all of them. Python is closest in large batches on small
   corpora; for queries that come one at a time it is slowest.
-- **Memory.** Rust takes about 15 times less at a million names — almost 50 times less when it
-  loads a saved index without the strings — and its memory does not grow with the batch.
+- **Memory.** At a million names the index of Rust holds 3.5 times less than Python's (72 MB
+  against 252 MB). A process that builds it and answers queries takes about 15 times less at its
+  peak — almost 50 times less when it loads a saved index without the strings — and its memory
+  does not grow with the batch.
 - **Matches.** Comparable when the words come in the order of the corpus: both have the right
   answer in the top 30 every time, and Python puts it first a little more often on the largest
   corpus — as often as Rust built with n-grams across words. When the words come in another
