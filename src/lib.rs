@@ -814,11 +814,21 @@ impl Postings {
     }
 
     fn get(&self, feature: usize) -> Option<PostingList<'_>> {
-        let (&start, &end) = (self.offsets.get(feature)?, self.offsets.get(feature + 1)?);
-        let (vstart, vend) = (self.value_offsets[feature], self.value_offsets[feature + 1]);
+        // A feature's two offsets are taken as one range of each array: one bounds check, not
+        // one per offset. No feature of the vocabulary is past the offsets; one that is has no
+        // postings.
+        let pair = feature..feature.checked_add(2)?;
+        let &[start, end] = self.offsets.get(pair.clone())? else {
+            return None;
+        };
+        let (&[vstart, vend], &[cstart, cend]) =
+            (&self.value_offsets[pair.clone()], &self.chunk_offsets[pair])
+        else {
+            return None;
+        };
         Some(PostingList {
             docs: &self.docs[start..end],
-            chunks: &self.chunks[self.chunk_offsets[feature]..self.chunk_offsets[feature + 1]],
+            chunks: &self.chunks[cstart..cend],
             codes: match &self.codes {
                 Codes::Narrow(codes) => CodeSlice::Narrow(&codes[start..end]),
                 Codes::Wide(codes) => CodeSlice::Wide(&codes[start..end]),
@@ -1917,12 +1927,12 @@ impl TFIDFMatcher {
 
     /// The reference scorer: term-at-a-time over a corpus-wide score array, then the documents
     /// offered to the selection (see [`Self::offer_past_floor`]).
-    fn top_k_matches_scan<'a>(
-        &'a self,
+    fn top_k_matches_scan(
+        &self,
         needle_v: CsVecView<f64>,
         q_norm: f64,
         limit: Limit,
-    ) -> Vec<MatchEntry<'a>> {
+    ) -> Vec<MatchEntry<'_>> {
         if limit.top_k == 0 || q_norm == 0.0 {
             return Vec::new();
         }
