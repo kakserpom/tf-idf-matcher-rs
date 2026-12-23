@@ -27,7 +27,9 @@ the time goes into waiting for memory. So for a large corpus the matcher goes ov
 
 The size is a trade-off rather than the cache's: on an Apple M5 Pro, whose L1 would hold a block
 of 16,384 documents, a block of 8,192 is 4% slower and one of 32,768 20%; one of 1,024 is 12%
-slower, from the work done once per block.
+slower, from the work done once per block. On an AMD EPYC 9554 (Zen 4, an L1 of 32 KiB) blocks of
+1,024 to 32,768 documents take the same time, within 2%, and one of 512 is 7–14% slower.
+`benches/block_sizes.sh` measures them on a machine of one's own.
 
 The features are added in the same order as in the scan, so every score is the same
 floating-point sum.
