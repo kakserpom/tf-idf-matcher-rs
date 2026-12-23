@@ -43,8 +43,8 @@ Python, for every query. What can still differ:
   the earliest where the top 30 cut through equal scores; Python's order among them is that of
   its sort. [`find_with_ties`](searching.md#find_with_ties) returns all of them.
 
-The tables below compare Rust's default with Python; for the matches of the whole string, read
-Python's rows. Its speed is Rust's: a query of a million names takes 0.74 ms on one thread,
+The tables below compare Rust's default with Python, and those of [the matches](#matches) have a
+row for the whole string too. Its speed is Rust's: a query of a million names takes 0.74 ms on one thread,
 against 1.0 ms within words and Python's 9.5 ms.
 
 `matcher()` builds the index again on every call. To time the index and the queries separately,
@@ -185,15 +185,22 @@ points or more below the best of its corpus; in <span class="hi">green</span>, t
 |---|---|---:|---:|---:|
 | 19,989 | Python | 99.5% | 100% | 100% |
 | | Rust | 99.5% | 100% | 100% |
+| | Rust, whole string | 99.5% | 100% | 100% |
 | 99,756 | Python | 99.5% | 100% | 100% |
 | | Rust | 98.5% | 100% | 100% |
+| | Rust, whole string | 99.5% | 100% | 100% |
 | 985,694 | Python | <span class="hi">99.5%</span> | 100% | 100% |
 | | Rust | <span class="lo">97.0%</span> | 99.5% | 100% |
 | | Rust, across words | <span class="hi">99.5%</span> | 100% | 100% |
+| | Rust, whole string | <span class="hi">99.5%</span> | 100% | 100% |
 
 *Rust* is the default: n-grams within words, and the query weighted by the corpus idf. *Rust,
-across words* is built with [`Splitting::AcrossWords`](how-it-works.md#n-grams-across-words); at
-the smaller sizes it has 99.5% and 100% first, and the right name in the top 10 for every query. With
+across words* is built with [`Splitting::AcrossWords`](how-it-works.md#n-grams-across-words): it
+keeps the n-grams from one word into the next, but still marks the edges of words and splits at
+punctuation, so it is not Python's splitting; at the smaller sizes it has 99.5% and 100% first,
+and the right name in the top 10 for every query. *Rust, whole string* is built with
+[`Splitting::WholeString`](how-it-works.md#the-whole-string-as-in-python), Python's splitting,
+and has Python's figures: the same 30 documents with the same scores for every query. With
 [`QueryWeighting::Count`](how-it-works.md#weighting-the-query-by-its-counts) Rust has 99.5%, 99.0%
 and 97.0% first, and the right name in the top 10 for every query at all three sizes.
 
@@ -228,12 +235,15 @@ writes `SURNAME, Given` and the queries come as `Given SURNAME`:
 | 19,989 | Python | <span class="lo">94.0%</span> | 98.5% | 100% |
 | | Rust | <span class="hi">99.5%</span> | 100% | 100% |
 | | Rust, across words | 99.0% | 100% | 100% |
+| | Rust, whole string | <span class="lo">94.0%</span> | 98.5% | 100% |
 | 99,756 | Python | <span class="lo">86.0%</span> | 98.5% | 99.5% |
 | | Rust | <span class="hi">98.5%</span> | 100% | 100% |
 | | Rust, across words | <span class="hi">98.5%</span> | 100% | 100% |
+| | Rust, whole string | <span class="lo">86.0%</span> | 98.5% | 99.5% |
 | 985,694 | Python | <span class="lo">80.0%</span> | <span class="lo">90.5%</span> | <span class="lo">96.0%</span> |
 | | Rust | <span class="hi">97.0%</span> | <span class="hi">99.5%</span> | <span class="hi">100%</span> |
 | | Rust, across words | <span class="lo">92.0%</span> | 99.0% | <span class="hi">100%</span> |
+| | Rust, whole string | <span class="lo">80.0%</span> | <span class="lo">90.5%</span> | <span class="lo">96.0%</span> |
 
 Rust within words gives the same results as with the words in order: the n-grams are the same.
 Across words it loses some of the first places, and still has every right name in the top 30.
