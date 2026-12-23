@@ -42,26 +42,50 @@ its steps were run on their own, exactly as `matcher()` runs them.
 
 ## Search
 
-The time of one query, `listed` queries; `clean` ones are up to 12% faster on both sides.
+A search of the crate runs on one thread: more cores do not make one query faster, they let
+more queries run at once. So there are two figures — how long one query takes, and how many
+queries a machine answers — and the second is shown as the time per query of a batch. Both are
+for `listed` queries; `clean` ones are up to 12% faster on both sides.
 
-| Corpus | Python, batch of 200 | Python, one at a time | Rust, 1 thread | Rust, 18 threads |
-|---|---:|---:|---:|---:|
-| 19,989 | 0.19 ms | 1.7 ms | 0.080 ms | 0.008 ms |
-| 99,756 | 0.76 ms | 6.3 ms | 0.106 ms | 0.012 ms |
-| 985,694 | 9.5 ms | 59 ms | 1.0 ms | 0.10 ms |
+### One query
 
-- *Batch of 200*: all queries in one `kneighbors` call, the way `matcher()` makes it, divided by
-  200. The best of `n_jobs=-1` (the package's setting) and `n_jobs=1` is shown; at a million
-  names, `n_jobs=1` was the faster one (9.5 ms against 11.4 ms).
-- *One at a time*: one `kneighbors` call per query, as a service answering requests would make
-  them, with `n_jobs=1`. With `n_jobs=-1` it is slower still — 15 to 74 ms — because starting the
-  parallel workers costs more than the query.
-- *Rust*: `find` per query, on one thread and on 18 (rayon `par_iter`). Each query is
-  independent, so there is no batch effect: the time is the same alone or in a batch.
+| Corpus | Python | Rust |
+|---|---:|---:|
+| 19,989 | 1.7 ms | 0.080 ms |
+| 99,756 | 6.3 ms | 0.106 ms |
+| 985,694 | 59 ms | 1.0 ms |
 
-On a million names a query takes 10 times less time than in Python's best case (a large
-batch) on one thread, 60 times less when queries come one at a time, and 100 times less on all
-cores.
+The time from a query to its answer, as a service answering requests one by one sees it, on one
+thread each.
+
+- *Python*: one `kneighbors` call per query, with `n_jobs=1`. With `n_jobs=-1` (the package's
+  setting) it is slower still — 15 to 74 ms — because starting the parallel workers costs more
+  than the query.
+- *Rust*: one `find`. A query is independent of the others, so it takes as long alone as in a
+  batch.
+
+### Many queries
+
+The 200 queries answered as a batch: the time of the whole batch, divided by 200.
+
+| Corpus | Python | Rust, 1 thread | Rust, 18 threads |
+|---|---:|---:|---:|
+| 19,989 | 0.19 ms | 0.080 ms | 0.008 ms |
+| 99,756 | 0.76 ms | 0.106 ms | 0.012 ms |
+| 985,694 | 9.5 ms | 1.0 ms | 0.10 ms |
+
+- *Python*: all 200 queries in one `kneighbors` call, the way `matcher()` makes it. A batch is
+  faster per query than one at a time, as one sparse matrix product does the work of many. The
+  best of `n_jobs=-1` and `n_jobs=1` is shown; at a million names, `n_jobs=1` was the faster one
+  (9.5 ms against 11.4 ms).
+- *Rust, 1 thread*: the queries one after another — the same as one query, as there is no batch
+  effect.
+- *Rust, 18 threads*: the queries spread over 18 threads with rayon's `par_iter`, each still on
+  one thread. A query takes as long as on its own (1.0 ms at a million names), but 18 of them run
+  at once: some 10,000 queries a second at a million names.
+
+On a million names, one query takes 60 times less time than in Python. A batch takes 10 times
+less on one thread and 100 times less on all cores.
 
 ## Building the index
 
@@ -182,7 +206,8 @@ their documents in common.
 
 ## Summary
 
-- **Speed.** Rust answers a query 10–100 times faster on a million names, and the gap
+- **Speed.** On a million names Rust answers one query 60 times sooner, and a batch of queries
+  10 times faster on one core and 100 times faster on all of them; the gap
   grows with the corpus, because it reads only the documents that share n-grams with the query
   while Python scores all of them. Python is closest in large batches on small
   corpora; for queries that come one at a time it is slowest.

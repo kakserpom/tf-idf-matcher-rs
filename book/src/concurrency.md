@@ -24,8 +24,10 @@ let best: Vec<Option<usize>> = queries
     .collect();
 ```
 
-A query is a few microseconds to a millisecond of work, so there is no point splitting one query
-across threads; spread the queries instead.
+A query is a few microseconds to a millisecond of work on one thread, so there is no point
+splitting one query across threads; spread the queries instead. More cores answer more queries
+in the same time, not one query sooner: at a million names a query takes about 1 ms on any
+number of threads, and 18 threads answer about 10,000 queries a second.
 
 ## Sharing with `Arc`
 
