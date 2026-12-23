@@ -1010,3 +1010,45 @@ fn a_text_without_words_has_no_n_grams() {
         assert!(matcher.find("?", 3).unwrap().matches.is_empty());
     }
 }
+
+/// A matcher read back holds its arrays at their length, as a built one does: no spare capacity.
+#[cfg(feature = "serde")]
+#[test]
+fn a_matcher_read_back_has_no_spare_capacity() {
+    let corpus: Vec<String> = (0..50_000)
+        .map(|i| format!("kuz{} ivan{} {}", i % 97, i % 13, i))
+        .collect();
+    let built = TFIDFMatcher::new(corpus.iter().map(String::as_str), 3).unwrap();
+    let read: TFIDFMatcher = rmp_serde::from_slice(&rmp_serde::to_vec(&built).unwrap()).unwrap();
+    for matcher in [&built, &read] {
+        let p = &matcher.postings;
+        let codes = match &p.codes {
+            Codes::Narrow(v) => (v.len(), v.capacity()),
+            Codes::Wide(v) => (v.len(), v.capacity()),
+        };
+        for (name, (len, capacity)) in [
+            ("offsets", (p.offsets.len(), p.offsets.capacity())),
+            ("docs", (p.docs.len(), p.docs.capacity())),
+            (
+                "chunk_offsets",
+                (p.chunk_offsets.len(), p.chunk_offsets.capacity()),
+            ),
+            ("chunks", (p.chunks.len(), p.chunks.capacity())),
+            ("codes", codes),
+            (
+                "value_offsets",
+                (p.value_offsets.len(), p.value_offsets.capacity()),
+            ),
+            ("values", (p.values.len(), p.values.capacity())),
+            (
+                "norms",
+                (
+                    matcher.haystack_norm.len(),
+                    matcher.haystack_norm.capacity(),
+                ),
+            ),
+        ] {
+            assert_eq!(len, capacity, "{name}");
+        }
+    }
+}

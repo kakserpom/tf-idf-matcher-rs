@@ -80,10 +80,13 @@ pub(crate) mod packed {
                 "a packed array of a length its element does not divide",
             ));
         }
-        bytes
-            .chunks_exact(T::WIDTH)
-            .map(|chunk| T::unpack(chunk).ok_or_else(|| E::custom("a packed value out of range")))
-            .collect()
+        // Of the exact length: a `collect` into a `Result` does not know it, and leaves the array
+        // with up to twice the capacity.
+        let mut values = Vec::with_capacity(bytes.len() / T::WIDTH);
+        for chunk in bytes.chunks_exact(T::WIDTH) {
+            values.push(T::unpack(chunk).ok_or_else(|| E::custom("a packed value out of range"))?);
+        }
+        Ok(values)
     }
 
     struct PackedVisitor<T>(PhantomData<T>);
