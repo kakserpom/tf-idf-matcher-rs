@@ -667,7 +667,37 @@ impl Cells {
 /// touched documents) stays in the L1 data cache of any current CPU — 32 KiB and up. Larger
 /// blocks are slower even where the L1 would hold them (on an Apple M5 Pro, 128 KiB: 4% at 2^13,
 /// 20% at 2^15), smaller ones (12% at 2^10) spend more on what is done once per block.
-const BLOCK: u32 = 1 << 11;
+///
+/// For measuring other sizes, the build environment variable `TFIDF_BLOCK_BITS` sets it as a
+/// power of two, from 5 (one cell) to 16 (a chunk); see `benches/block_sizes.rs`.
+const BLOCK: u32 = 1 << BLOCK_BITS;
+
+/// See [`BLOCK`].
+const BLOCK_BITS: u32 = match option_env!("TFIDF_BLOCK_BITS") {
+    Some(bits) => parse_block_bits(bits),
+    None => 11,
+};
+
+/// `TFIDF_BLOCK_BITS` as a number, checked at compile time.
+const fn parse_block_bits(bits: &str) -> u32 {
+    let bytes = bits.as_bytes();
+    assert!(!bytes.is_empty(), "TFIDF_BLOCK_BITS is empty");
+    let mut value = 0u32;
+    let mut at = 0;
+    while at < bytes.len() {
+        assert!(
+            bytes[at].is_ascii_digit(),
+            "TFIDF_BLOCK_BITS is not a number"
+        );
+        value = value * 10 + (bytes[at] - b'0') as u32;
+        at += 1;
+    }
+    assert!(
+        value >= CELL_BITS && value <= CHUNK_BITS,
+        "TFIDF_BLOCK_BITS must be from 5 to 16"
+    );
+    value
+}
 
 /// One query feature's pass over one block of the blocked scorer. A block lies within one chunk
 /// of the posting lists, and its bounds are relative to that chunk, like the stored documents.

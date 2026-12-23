@@ -35,5 +35,9 @@ harness = false
 name = "names"
 harness = false
 
+[[bench]]
+name = "block_sizes"
+harness = false
+
 [package.metadata.docs.rs]
 all-features = true
