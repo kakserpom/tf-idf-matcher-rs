@@ -290,12 +290,30 @@ impl<'t, T: Tokenizer> Fitting<'t, T> {
     /// The vocabulary learned, the rows of the documents in order, and each feature's document
     /// frequency.
     pub(crate) fn finish(self) -> (Vectorizer, Vec<CountRow>, Vec<usize>) {
-        let mut doc_freqs = vec![0usize; self.vocabulary.len()];
-        for row in &self.rows {
-            for (id, _) in counts(row) {
-                doc_freqs[id as usize] += 1;
-            }
-        }
+        use rayon::prelude::*;
+        let n_features = self.vocabulary.len();
+        // Counted a chunk of documents per task, and the chunks' counts added up.
+        let doc_freqs = self
+            .rows
+            .par_chunks(CHUNK)
+            .map(|rows| {
+                let mut doc_freqs = vec![0usize; n_features];
+                for row in rows {
+                    for (id, _) in counts(row) {
+                        doc_freqs[id as usize] += 1;
+                    }
+                }
+                doc_freqs
+            })
+            .reduce(
+                || vec![0usize; n_features],
+                |mut sum, part| {
+                    for (sum, part) in sum.iter_mut().zip(part) {
+                        *sum += part;
+                    }
+                    sum
+                },
+            );
         (
             Vectorizer {
                 vocabulary: self.vocabulary,

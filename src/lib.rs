@@ -1266,6 +1266,7 @@ impl TFIDFMatcher {
         fitting: vectorizer::Fitting<'_, Splitter>,
         builder: &Builder,
     ) -> Self {
+        use rayon::prelude::*;
         let (fitted, rows, doc_freqs) = fitting.finish();
         let n_docs = rows.len();
         // A posting's weight is its count times the feature's idf — the value `transform` stores —
@@ -1276,7 +1277,7 @@ impl TFIDFMatcher {
             .collect();
         let weight = |id: u32, count: u32| f64::from(count) * idf[id as usize];
         let haystack_norm: Vec<f64> = rows
-            .iter()
+            .par_iter()
             .map(|row| {
                 vectorizer::counts(row)
                     .map(|(id, count)| {
@@ -1287,12 +1288,15 @@ impl TFIDFMatcher {
                     .sqrt()
             })
             .collect();
-        let positive_weights = rows
+        // A weight is a count, of 1 or more, times its feature's idf: all are positive where
+        // the idf of every feature that occurs is.
+        let positive_weights = idf
             .iter()
-            .flat_map(|row| vectorizer::counts(row))
-            .all(|(id, count)| weight(id, count) > 0.0);
+            .zip(&doc_freqs)
+            .all(|(&idf, &df)| df == 0 || idf > 0.0);
         let postings = Postings::from_rows(&rows, &doc_freqs, weight);
-        drop(rows);
+        // A million small allocations, freed on all cores.
+        rows.into_par_iter().for_each(drop);
         let cells = Cells::of(&postings, &haystack_norm, n_docs, positive_weights);
         Self {
             haystack,
