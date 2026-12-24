@@ -25,8 +25,9 @@ fn main() {
         })
         .collect();
     let mut line = format!(
-        "bits {:>2}",
-        option_env!("TFIDF_BLOCK_BITS").unwrap_or("11 (default)")
+        "bits {:>7}",
+        // Without the variable, the crate's own size: not named here, where it would go stale.
+        option_env!("TFIDF_BLOCK_BITS").unwrap_or("default")
     );
     for size in sizes {
         let corpus = synthetic_corpus(size);
