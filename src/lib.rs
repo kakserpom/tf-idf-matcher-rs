@@ -1033,29 +1033,90 @@ struct BlockRange {
 }
 
 impl BlockRange {
-    /// Adds `weight(pos)` to the block-local score of each document of `docs` (the block's chunk
-    /// of a list, up to the chunk's end) from `pos` on that falls in the block. Returns the
-    /// position of the first document past the block.
+    /// Adds the `weights` of the block's documents to the block-local `scores`: `docs` is a
+    /// list up to the end of the block's chunk, of which those from `pos` on are in the block or
+    /// past it. Returns the position of the first document past the block.
     #[inline]
-    fn accumulate(
-        self,
-        docs: &[u16],
-        mut pos: usize,
-        scores: &mut BlockScores,
-        weight: impl Fn(usize) -> f64,
-    ) -> usize {
-        while let Some(&doc) = docs.get(pos) {
-            let doc = u32::from(doc);
-            if doc >= self.end {
-                break;
+    fn add(self, docs: &[u16], pos: usize, scores: &mut BlockScores, weights: Weights) -> usize {
+        let rest = &docs[pos..];
+        let mut added = 0usize;
+        // One loop per kind of weights; each ends at the list's end or at the first document
+        // past the block, which is the one test per posting.
+        match weights {
+            Weights::One(product) => {
+                for &doc in rest {
+                    if u32::from(doc) >= self.end {
+                        break;
+                    }
+                    scores[usize::from(doc) & BLOCK_MASK] += product;
+                    added += 1;
+                }
             }
-            // `doc` is in the block, so `local` is below `BLOCK`: the mask changes nothing, and
-            // spares the bounds check.
-            let local = doc - self.start;
-            scores[local as usize & BLOCK_MASK] += weight(pos);
-            pos += 1;
+            Weights::Narrow(products, codes) => {
+                let (products, mask) = masked(products);
+                for (&doc, &code) in rest.iter().zip(&codes[pos..docs.len()]) {
+                    if u32::from(doc) >= self.end {
+                        break;
+                    }
+                    scores[usize::from(doc) & BLOCK_MASK] += products[usize::from(code) & mask];
+                    added += 1;
+                }
+            }
+            Weights::Wide(products, codes) => {
+                let (products, mask) = masked(products);
+                for (&doc, &code) in rest.iter().zip(&codes[pos..docs.len()]) {
+                    if u32::from(doc) >= self.end {
+                        break;
+                    }
+                    scores[usize::from(doc) & BLOCK_MASK] += products[usize::from(code) & mask];
+                    added += 1;
+                }
+            }
         }
-        pos
+        pos + added
+    }
+}
+
+/// The weights of a feature's postings, as the products a query adds for them (see
+/// [`PostingList::products`]): one for all, or one per code, in codes of either width, so that
+/// the width is not tested per posting.
+#[derive(Clone, Copy)]
+enum Weights<'a> {
+    One(f64),
+    Narrow(&'a [f64], &'a [u8]),
+    Wide(&'a [f64], &'a [u16]),
+}
+
+impl Weights<'_> {
+    /// Adds the weights of the postings `range` of a list, all of one block, to the block-local
+    /// scores of their documents `docs[range]`.
+    ///
+    /// A block begins at a multiple of its size within its chunk, so a document's place in it
+    /// is its low bits; the mask also tells the compiler it is within the scores, which it then
+    /// indexes with no bounds check. The products are masked ([`masked`]) here, next to the
+    /// loop, where the compiler sees the mask is of their length.
+    #[inline]
+    fn add(self, docs: &[u16], range: std::ops::Range<usize>, scores: &mut BlockScores) {
+        let docs = &docs[range.clone()];
+        match self {
+            Weights::One(product) => {
+                for &doc in docs {
+                    scores[usize::from(doc) & BLOCK_MASK] += product;
+                }
+            }
+            Weights::Narrow(products, codes) => {
+                let (products, mask) = masked(products);
+                for (&doc, &code) in docs.iter().zip(&codes[range]) {
+                    scores[usize::from(doc) & BLOCK_MASK] += products[usize::from(code) & mask];
+                }
+            }
+            Weights::Wide(products, codes) => {
+                let (products, mask) = masked(products);
+                for (&doc, &code) in docs.iter().zip(&codes[range]) {
+                    scores[usize::from(doc) & BLOCK_MASK] += products[usize::from(code) & mask];
+                }
+            }
+        }
     }
 }
 
@@ -1071,22 +1132,15 @@ struct LiveCells<'a> {
 }
 
 impl LiveCells<'_> {
-    /// [`BlockRange::accumulate`] over the postings of the live cells alone: `docs` from `pos`
-    /// on are the feature's postings in the block, cell after cell.
+    /// [`Weights::add`] over the postings of the live cells alone: `docs` from `pos` on are the
+    /// feature's postings in the block, cell after cell.
     #[inline]
-    fn accumulate(
-        self,
-        docs: &[u16],
-        mut pos: usize,
-        block: BlockRange,
-        scores: &mut BlockScores,
-        weight: impl Fn(usize) -> f64,
-    ) {
+    fn accumulate(self, docs: &[u16], mut pos: usize, scores: &mut BlockScores, weights: Weights) {
         for &key in self.keys {
             let postings = usize::from(key & ((1 << CELL_BITS) - 1)) + 1;
             // A cell of the block is one of its `CELLS_PER_BLOCK`: the mask changes nothing.
             if self.live[usize::from((key >> CELL_BITS) - self.first) & (CELLS_PER_BLOCK - 1)] {
-                block.accumulate(&docs[..pos + postings], pos, &mut *scores, &weight);
+                weights.add(docs, pos..pos + postings, &mut *scores);
             }
             pos += postings;
         }
@@ -1127,42 +1181,19 @@ impl QueryFeature<'_> {
         scores: &mut BlockScores,
         by_cells: Option<(LiveCells<'_>, usize, bool)>,
     ) -> usize {
-        let (products, mask) = masked(&self.products);
-        // Cut to the documents' length, so that the compiler sees a position of `docs` is one
-        // of the codes too.
-        let codes = match self.list.codes {
-            CodeSlice::Narrow(codes) => CodeSlice::Narrow(&codes[..docs.len()]),
-            CodeSlice::Wide(codes) => CodeSlice::Wide(&codes[..docs.len()]),
+        // Most n-grams occur once per document, so a single weight is the usual case.
+        let weights = match (self.products.as_slice(), self.list.codes) {
+            (&[product], _) => Weights::One(product),
+            (products, CodeSlice::Narrow(codes)) => Weights::Narrow(products, codes),
+            (products, CodeSlice::Wide(codes)) => Weights::Wide(products, codes),
         };
-        // Most n-grams occur once per document, so a single weight is the usual case; otherwise
-        // one loop per code width, so the width is not tested per posting.
         match by_cells {
             Some((_, postings, true)) => pos + postings,
             Some((cells, postings, false)) => {
-                match (products, codes) {
-                    (&[product], _) => cells.accumulate(docs, pos, block, scores, |_| product),
-                    (_, CodeSlice::Narrow(codes)) => {
-                        cells.accumulate(docs, pos, block, scores, |pos| {
-                            products[usize::from(codes[pos]) & mask]
-                        });
-                    }
-                    (_, CodeSlice::Wide(codes)) => {
-                        cells.accumulate(docs, pos, block, scores, |pos| {
-                            products[usize::from(codes[pos]) & mask]
-                        });
-                    }
-                }
+                cells.accumulate(docs, pos, scores, weights);
                 pos + postings
             }
-            None => match (products, codes) {
-                (&[product], _) => block.accumulate(docs, pos, scores, |_| product),
-                (_, CodeSlice::Narrow(codes)) => block.accumulate(docs, pos, scores, |pos| {
-                    products[usize::from(codes[pos]) & mask]
-                }),
-                (_, CodeSlice::Wide(codes)) => block.accumulate(docs, pos, scores, |pos| {
-                    products[usize::from(codes[pos]) & mask]
-                }),
-            },
+            None => block.add(docs, pos, scores, weights),
         }
     }
 }
