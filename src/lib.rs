@@ -1366,20 +1366,22 @@ impl Top {
             self.heap.push(offered);
             return true;
         }
-        let Some(&worst) = self.heap.peek() else {
+        // The worst kept is replaced where it is — one sift down the heap, not the two of
+        // taking it out and putting the other in.
+        let Some(mut place) = self.heap.peek_mut() else {
             return false;
         };
+        let worst = *place;
         if self.limit.with_ties.is_none() {
             if offered < worst {
-                self.heap.pop();
-                self.heap.push(offered);
+                *place = offered;
                 return true;
             }
             return false;
         }
         if sim > worst.sim {
-            self.heap.pop();
-            self.heap.push(offered);
+            *place = offered;
+            drop(place);
             // The one it took the place of is still as similar as the last of the best, or
             // the last is now a more similar one and nothing kept beside them is its like.
             if self.heap.peek().is_some_and(|last| last.sim == worst.sim) {
@@ -1913,34 +1915,50 @@ impl TFIDFMatcher {
         const CELL: usize = 1 << CELL_BITS;
         let norms = &self.haystack_norm[first..first + scores.len()];
         let lows = &self.low_norms[first..first + scores.len()];
-        let mut offer_cell = |cell: usize, scores: &mut [f64], norms: &[f64], lows: &[f32]| {
-            let floor = *floor_dot;
-            // Tested against the lowered norms: for a floor not below 0, a score not above
-            // `low * floor` is not above `norm * floor` either, and a score of 0.0 is above
-            // neither. A negative floor — the selection not full yet, or a corpus of negative
-            // weights — sends the cell to the test of each document.
-            // Bitwise, not lazy: a branch would keep the loop from being vectorized.
-            #[allow(clippy::needless_bitwise_bool)]
-            let any_past = floor < 0.0
-                || scores.iter().zip(lows).fold(false, |any, (&score, &low)| {
-                    any | (score > f64::from(low) * floor)
-                });
-            if !any_past {
-                scores.fill(0.0);
-                return;
-            }
-            for (offset, (score, &norm)) in scores.iter_mut().zip(norms).enumerate() {
-                let score = std::mem::replace(score, 0.0);
-                if score != 0.0 && score > norm * *floor_dot {
-                    let doc = first + cell * CELL + offset;
-                    if top.offer(similarity(score, q_norm, norm), doc) {
-                        // Lowered whichever its sign (a corpus of negative weights is scanned).
-                        let dot = top.floor() * q_norm;
-                        *floor_dot = dot - dot.abs() * 1e-9;
+        let mut offer_cell =
+            |cell: usize, scores: &mut [f64], norms: &[f64], lows: &[f32]| {
+                let floor = *floor_dot;
+                // Tested against the lowered norms: for a floor not below 0, a score not above
+                // `low * floor` is not above `norm * floor` either, and a score of 0.0 is above
+                // neither. A negative floor — the selection not full yet, or a corpus of negative
+                // weights — sends the cell to the test of each document.
+                // Bitwise, not lazy: a branch would keep the loop from being vectorized.
+                #[allow(clippy::needless_bitwise_bool)]
+                let any_past = floor < 0.0
+                    || scores.iter().zip(lows).fold(false, |any, (&score, &low)| {
+                        any | (score > f64::from(low) * floor)
+                    });
+                if !any_past {
+                    scores.fill(0.0);
+                    return;
+                }
+                // The cell's documents that may be past the floor, as a bit each — made without
+                // a branch, as which of them are is not to be predicted — and then those alone
+                // are gone over, against the exact norms and the floor as it is by then.
+                #[allow(clippy::needless_bitwise_bool)]
+                let mut past = scores.iter().zip(lows).enumerate().fold(
+                    0u64,
+                    |past, (offset, (&score, &low))| {
+                        let may =
+                            (score != 0.0) & ((floor < 0.0) | (score > f64::from(low) * floor));
+                        past | (u64::from(may) << offset)
+                    },
+                );
+                while past != 0 {
+                    let offset = past.trailing_zeros() as usize;
+                    past &= past - 1;
+                    let (score, norm) = (scores[offset], norms[offset]);
+                    if score > norm * *floor_dot {
+                        let doc = first + cell * CELL + offset;
+                        if top.offer(similarity(score, q_norm, norm), doc) {
+                            // Lowered whichever its sign (a corpus of negative weights is scanned).
+                            let dot = top.floor() * q_norm;
+                            *floor_dot = dot - dot.abs() * 1e-9;
+                        }
                     }
                 }
-            }
-        };
+                scores.fill(0.0);
+            };
         // Whole cells as arrays, so that their length is known where they are gone over and
         // cleared; then the few documents after the last whole cell.
         let (cells, rest) = scores.as_chunks_mut::<CELL>();
