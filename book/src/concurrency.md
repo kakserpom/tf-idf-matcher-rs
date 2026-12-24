@@ -32,7 +32,7 @@ queries with `find` in the closure does the same as `find_many`.
 
 A query is a few microseconds to a millisecond of work on one thread, so there is no point
 splitting one query across threads; spread the queries instead. More cores answer more queries
-in the same time, not one query sooner: at a million names a query takes about 0.55 ms on any
+in the same time, not one query sooner: at a million names a query takes about 0.53 ms on any
 number of threads, and 18 threads answer about 20,000 queries a second.
 
 ## Sharing with `Arc`

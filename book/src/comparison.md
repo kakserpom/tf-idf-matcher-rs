@@ -44,8 +44,8 @@ Python, for every query. What can still differ:
   its sort. [`find_with_ties`](searching.md#find_with_ties) returns all of them.
 
 The tables below compare Rust's default with Python, and those of [the matches](#matches) have a
-row for the whole string too. Its speed is Rust's: a query of a million names takes 0.45 ms on one thread,
-against 0.55 ms within words and Python's 9.5 ms.
+row for the whole string too. Its speed is Rust's: a query of a million names takes 0.44 ms on one thread,
+against 0.54 ms within words and Python's 9.5 ms.
 
 `matcher()` builds the index again on every call. To time the index and the queries separately,
 its steps were run on their own, exactly as `matcher()` runs them.
@@ -61,9 +61,9 @@ for `hit` queries; `miss` ones are up to 12% faster on both sides.
 
 | Corpus | Python | Rust |
 |---|---:|---:|
-| 19,989 | 1.7 ms | 0.022 ms |
-| 99,756 | 6.3 ms | 0.066 ms |
-| 985,694 | 59 ms | 0.55 ms |
+| 19,989 | 1.7 ms | 0.020 ms |
+| 99,756 | 6.3 ms | 0.062 ms |
+| 985,694 | 59 ms | 0.54 ms |
 
 The time from a query to its answer, as a service answering requests one by one sees it, on one
 thread each.
@@ -80,9 +80,9 @@ The 200 queries answered as a batch: the time of the whole batch, divided by 200
 
 | Corpus | Python | Rust, 1 thread | Rust, 18 threads |
 |---|---:|---:|---:|
-| 19,989 | 0.19 ms | 0.022 ms | 0.003 ms |
-| 99,756 | 0.76 ms | 0.066 ms | 0.008 ms |
-| 985,694 | 9.5 ms | 0.55 ms | 0.051 ms |
+| 19,989 | 0.19 ms | 0.020 ms | 0.003 ms |
+| 99,756 | 0.76 ms | 0.062 ms | 0.007 ms |
+| 985,694 | 9.5 ms | 0.54 ms | 0.050 ms |
 
 - *Python*: all 200 queries in one `kneighbors` call, the way `matcher()` makes it. A batch is
   faster per query than one at a time, as one sparse matrix product does the work of many. The
@@ -91,10 +91,10 @@ The 200 queries answered as a batch: the time of the whole batch, divided by 200
 - *Rust, 1 thread*: the queries one after another — the same as one query, as there is no batch
   effect.
 - *Rust, 18 threads*: the queries spread over 18 threads by `find_many`, each still on
-  one thread. A query takes as long as on its own (0.55 ms at a million names), but 18 of them run
+  one thread. A query takes as long as on its own (0.54 ms at a million names), but 18 of them run
   at once: some 20,000 queries a second at a million names.
 
-On a million names, one query takes 100 times less time than in Python. A batch takes 17 times
+On a million names, one query takes 110 times less time than in Python. A batch takes 18 times
 less on one thread and 190 times less on all cores.
 
 ## Building the index
@@ -109,7 +109,7 @@ Each figure is a single build in a fresh process, timed the same way for both; t
 repeated builds in [Performance](performance.md#building) are a little lower.
 
 As one call of `matcher()` — building the index and answering the 200 queries — Python
-takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.010 s, 0.03 s and 0.19 s with
+takes 0.17 s, 0.69 s and 7.1 s. The same work takes Rust 0.010 s, 0.03 s and 0.20 s with
 the queries on one thread.
 
 ## Memory
@@ -258,8 +258,8 @@ their documents in common.
 
 ## Summary
 
-- **Speed.** On a million names Rust answers one query 100 times sooner, and a batch of queries
-  17 times faster on one core and 190 times faster on all of them; the gap
+- **Speed.** On a million names Rust answers one query 110 times sooner, and a batch of queries
+  18 times faster on one core and 190 times faster on all of them; the gap
   grows with the corpus, because it reads only the documents that share n-grams with the query
   while Python scores all of them. Python is closest in large batches on small
   corpora; for queries that come one at a time it is slowest.

@@ -10,9 +10,9 @@ The time of one query, on one thread:
 
 | Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 21 µs | 29 µs | 19 µs | 30 µs |
-| 99,756 names | 65 µs | 80 µs | 60 µs | 73 µs |
-| 985,694 names | 0.55 ms | 0.58 ms | 0.51 ms | 0.53 ms |
+| 19,989 names | 18 µs | 25 µs | 17 µs | 25 µs |
+| 99,756 names | 59 µs | 70 µs | 54 µs | 65 µs |
+| 985,694 names | 0.53 ms | 0.55 ms | 0.48 ms | 0.51 ms |
 
 `hit` queries are names of the corpus with one letter changed; `miss` ones are made of words
 of two different names and are most likely not in the corpus. The time grows less than in
@@ -22,7 +22,7 @@ matcher passes over many of those without computing a similarity (see
 
 A query runs on one thread. Queries on several threads run independently, each as fast as on its
 own: on 18 threads the 200 queries of a million names take 10 ms, about 20,000 queries a second,
-against 0.55 ms for each of them. `find_many` runs a batch that way. See
+against 0.53 ms for each of them. `find_many` runs a batch that way. See
 [Concurrency](concurrency.md).
 
 For the same measurements of the Python `tfidf_matcher`, see
@@ -55,9 +55,9 @@ the time of a query. For the million names, with trigrams, on one thread:
 
 | Splitting | Query, `hit` | Query, `miss` | Build, 18 threads | Index, saved w/o strings |
 |---|---:|---:|---:|---:|
-| `WithinWords` (the default) | 0.55 ms | 0.51 ms | 0.08 s | 71 MB |
+| `WithinWords` (the default) | 0.54 ms | 0.51 ms | 0.08 s | 71 MB |
 | `AcrossWords` | 0.56 ms | 0.51 ms | 0.08 s | 76 MB |
-| `WholeString` | 0.45 ms | 0.40 ms | 0.07 s | 70 MB |
+| `WholeString` | 0.44 ms | 0.39 ms | 0.07 s | 70 MB |
 
 Across words, a name has one trigram more for each pair of words next to each other, so the index
 is larger and a query reads a little more.

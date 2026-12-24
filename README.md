@@ -168,9 +168,9 @@ On an Apple M5 Pro (one thread, Rust 1.100, 0.4.3), the time of **one query**:
 
 | Corpus | `hit`, top 30 | `hit`, top 70 | `miss`, top 30 | `miss`, top 70 |
 |---|---:|---:|---:|---:|
-| 19,989 names | 21 µs | 29 µs | 19 µs | 30 µs |
-| 99,756 names | 65 µs | 80 µs | 60 µs | 73 µs |
-| 985,694 names | 0.55 ms | 0.58 ms | 0.51 ms | 0.53 ms |
+| 19,989 names | 18 µs | 25 µs | 17 µs | 25 µs |
+| 99,756 names | 59 µs | 70 µs | 54 µs | 65 µs |
+| 985,694 names | 0.53 ms | 0.55 ms | 0.48 ms | 0.51 ms |
 
 Building the matcher, and the heap it holds — with `new`, the corpus strings included, and with
 `builder(3).keep_haystack(false)`, which never holds them. In brackets, the most heap the build
